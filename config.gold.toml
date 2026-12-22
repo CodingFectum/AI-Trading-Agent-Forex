@@ -6,7 +6,7 @@
 [data]
 exchange = "mt5"            # candles and prices come from the local MetaTrader 5 terminal
 db_path = "data/market.sqlite"
-symbols = ["XAUUSD.s"]      # the exact name shown in MetaTrader's Market Watch
+symbols = ["XAUUSD"]      # the exact name shown in MetaTrader's Market Watch
 timeframes = ["15m"]
 since = "2026-06-01"
 
