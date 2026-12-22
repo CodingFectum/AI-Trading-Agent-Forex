@@ -13,7 +13,7 @@ The legacy demo and research paths remain available.
 | --- | --- | --- |
 | Data | M1 CSV import, UTC normalization, SQLite, OHLC checks, complete UTC aggregation, MT5 and exchange adapters | Source timezones must be supplied. Gaps include normal closures. Strict full-minute UTC bins can omit daily and intraday bars around broker breaks. Optional broker calendars are now supported. CSV import provenance is recorded for new imports; older data may lack source metadata. |
 | Replay | Shared minute clock, next-minute fills, gap expiry, stops and targets, multi-symbol portfolio, persisted events | Intraminute paths are unknown. Spread and contract defaults are estimates. No partial exits, trailing stops, swaps, limit orders or backward stepping. |
-| Indicators | EMA, SMA, RSI, MACD, ATR, Bollinger and Donchian functions | No validated swings, BOS/CHoCH/MSS, liquidity sweeps, zones, VWAP or volume profile. Tick volume is not exchange volume. |
+| Indicators | EMA, SMA, RSI, MACD, ATR, Bollinger and Donchian functions | Phase 2 adds verified synthetic structure, liquidity, zones and regimes. VWAP and volume profile remain unimplemented. Tick volume is not exchange volume. |
 | Strategies | Legacy EMA crossover, Donchian and RSI baselines; replay EMA pullback gate | Baselines are long-only in the legacy backtester. The replay gate is a simple crossover and does not satisfy the new structural setup requirements. The seven requested independent strategies are not implemented. |
 | Risk | Position sizing, spread checks, position limits and daily loss checks | No structural setup validation, drawdown kill switch, per-instrument risk budget or portfolio-level correlated risk. Broker contract specifications need verification. |
 | AI | Structured decisions and five-part explanations, optional hybrid replay | Legacy AI-every-candle mode can propose an entry without a structural setup. No out-of-sample AI comparison or reproducible model/version cache. Local inference can block until timeout. |
@@ -28,7 +28,7 @@ reported as the new validated strategy engine.
 
 **Status: partially complete.** Automated Linux verification passed. Windows
 Ollama/MT5 integration and the actual broker's session schedule remain
-unverified. No Phase 2 features were implemented.
+unverified. The Phase 1 sign-off remains open. Phase 2 implementation and verification are recorded below.
 
 ### Implemented and verified
 
@@ -275,14 +275,53 @@ be performed, retain BLOCKED status.
 
 The automated foundation checks and production build are verified. Real
 Ollama, Windows MT5, broker schedules and interactive UI checks remain blocked.
-Phase 1 is not signed off and Phase 2 should wait for the remaining evidence.
+Phase 1 is not signed off. The following Phase 2 work has separate synthetic verification.
+
+## Phase 2 — Market Intelligence audit
+
+**Status: PASS for the deterministic research engine and synthetic acceptance
+tests.** Phase 1 real-service sign-off remains open as described above. No
+strategies, risk changes or execution changes were introduced.
+
+| Acceptance | Status | Evidence |
+| --- | --- | --- |
+| Deterministic structure | PASS | Confirmed internal/external swings, HH/HL/LH/LL, BOS, CHoCH and displacement MSS; both directions and delayed confirmation tested |
+| No future features | PASS | Prefix/history invariance, future-price mutation, cutoff and incomplete higher-timeframe tests |
+| Complete feature metadata | PASS | Evidence schema, IDs, bounds, origin and revision tests |
+| Zone lifecycle | PASS | FVG/inverse, order/breaker/mitigation blocks, supply/demand and dealing range; partial/full mitigation and invalidation fixtures |
+| Regimes | PASS | Bullish/bearish trends, ranging, neutral transitions and volatility rules |
+| Multi-timeframe synchronization | PASS | Closed-bar cutoffs across M1/M5/M15/H1/H4/D1, existing session aggregation |
+| Existing functionality | PASS | Full Python suite and TypeScript/Vite production build |
+
+### Implementation and verification
+
+- `src/trading_agent/intelligence/` adds the evidence model, configuration,
+  structure, liquidity and period/session ranges, zones, regimes, synchronization,
+  public API and snapshot CLI.
+- `tests/test_intelligence.py` adds synthetic positive and negative fixtures.
+- `docs/MARKET_INTELLIGENCE.md` defines the mathematics, lifecycle,
+  timestamps, configuration, usage and limitations.
+- `docs/INTELLIGENCE_AUDIT.md` records this audit.
+
+Linux verification ran the full suite with
+`PYTHONPATH=src python -m unittest discover -s tests -q` and
+`python -m compileall -q src tests`. The frontend production command was
+`cd replay-ui && npm run build`, which passed TypeScript and Vite with
+28 modules transformed. The full suite passed 65 tests with 0 failures and 0 skips, including 21 new
+intelligence tests. The Python test client emitted a Starlette/httpx
+deprecation warning.
+
+The engine is a batch research API. No broker-specific schedule is inferred,
+and no real-market predictive advantage has been established. Live incremental
+performance and real Windows integrations remain unverified. Existing replay
+and execution paths are unchanged.
 
 ## Prioritized delivery plan
 
 | Phase | Deliverable | Measurable acceptance |
 | --- | --- | --- |
 | 1. Foundation | Session calendars and data provenance after the fixes above | DST and session-boundary fixtures match expected bars; no prefix changes when future data is appended; Windows Ollama timeout and recovery verified. |
-| 2. Market intelligence | Confirmed pivots, internal/external structure, BOS/CHoCH/MSS, sweeps, zones, FVG, regime and evidence objects | Pivot confirmation occurs only after right-side bars close; each feature has timestamp, bounds, method and lifecycle; synthetic fixtures cover detection and invalidation. Define session/VWAP inputs explicitly. |
+| 2. Market intelligence | Implemented in `trading_agent.intelligence` | Synthetic verification recorded above. VWAP is outside Phase 2 scope. |
 | 3. Strategies | Seven independent modules behind a shared setup interface | Each emits WATCH, incomplete or complete setups with explicit invalidation and structural targets. Positive and negative fixtures for both directions; missing structural target rejects entry. |
 | 4. Signals | State machine, mandatory gates and configurable scoring | State transitions and expiration tested; high score never bypasses mandatory checks; missing evidence earns no points. Scores are not probabilities. |
 | 5. Risk and execution | Structural sizing, exposure/drawdown limits, costs and order lifecycle | Instrument-specific tick/contract and FX conversion tests; conservative intrabar fills, partials and trailing tests; identical execution assumptions for all strategies. |
