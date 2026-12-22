@@ -133,6 +133,150 @@ legacy approximate weekend cutoff.
 | Frontend production build and API compatibility | PASS | TypeScript/Vite and ASGI checks |
 | Interactive frontend smoke | BLOCKED | Chromium executable unavailable |
 
+## Final verification round
+
+**Decision: PARTIAL. Phase 1 cannot be signed off.** The following checks
+were performed in the Linux execution environment. No orders were submitted.
+
+### Actual service checks
+
+- The configured default model is `qwen3:4b`. No `ollama` executable or
+  running Ollama process was found. Requests to
+  `http://127.0.0.1:11434/api/version` and `/api/tags` returned connection
+  refused. Model availability, successful inference, real model timeout,
+  recovery to successful inference and real structured output remain BLOCKED.
+- `python -m trading_agent.replay.smoke --model qwen3:4b --timeout 3 --retries 0 --mt5`
+  exited 1. Ollama reported `FileNotFoundError` and `URLError`. MT5 reported
+  BLOCKED because Windows is required. The MetaTrader5 Python package and
+  Windows terminal were unavailable.
+- A separate replay used 960 synthetic M1 candles and the real, unavailable
+  Ollama endpoint. The completed run persisted 13 AI events including
+  requesting, URLError and cooldown. Its 10 decisions were HOLD with
+  deterministic fallback and zero trades. This verifies the unavailable
+  endpoint path and persisted error events. Successful model responses and
+  persisted validated responses remain unverified with a real model.
+- No demo account, broker symbol, historical MT5 candles, timestamp semantics,
+  session schedule or holiday schedule could be verified on this host.
+
+### Automated and frontend checks
+
+- `PYTHONPATH=src python -m unittest discover -s tests -q` ran 44 tests,
+  all passed, zero skipped. Fixture-based tests cover timeout, recovery,
+  validation and session DST behavior. They do not establish real integration.
+- `cd replay-ui && npm run build` exited 0, with TypeScript and Vite
+  production output. A production application server started on
+  `127.0.0.1:18765` with an isolated synthetic replay database.
+- The browser could not reach that local address (`ERR_CONNECTION_REFUSED`).
+  The browser policy then blocked access to the failed page. No interactive
+  controls, console output or visual replay behavior were verified in that
+  browser. The local Chromium wrapper also lacked its executable. Interactive
+  verification remains BLOCKED.
+
+### Final acceptance checklist
+
+| Requirement | Status | Evidence |
+| --- | --- | --- |
+| Data validation, import and provenance | PASS | 44-test regression suite |
+| UTC aggregation, prefix invariance and session DST fixtures | PASS | Automated fixtures |
+| Replay determinism and timing independence | PASS | Replay and API tests |
+| Ollama timeout, retries, validation and fallback logic | PASS | Automated fixture tests |
+| Unavailable Ollama and persisted error/cooldown events | PASS | Actual refused endpoint, SQLite replay |
+| Real model availability, inference, timeout and recovery | BLOCKED | Ollama unavailable |
+| Real validated AI events | BLOCKED | No successful real inference |
+| MT5 Python demo connection and EURUSD symbol | BLOCKED | Windows and terminal unavailable |
+| MT5 history and timestamp semantics | BLOCKED | No broker connection |
+| Actual broker sessions and holidays | BLOCKED | Broker schedule and terminal needed |
+| Production frontend build | PASS | TypeScript/Vite exit 0 |
+| Interactive UI, console and replay controls | BLOCKED | Browser could not reach local server |
+
+### Windows verification procedure
+
+Run from the repository root with the intended demo terminal open. These
+commands do not submit orders. Use the broker's exact symbol if it has a suffix.
+
+```powershell
+ollama --version
+ollama list
+.\.venv312\Scripts\python.exe -m pip install -e ".[mt5,replay,dev]"
+.\.venv312\Scripts\python.exe -m trading_agent.replay.smoke --model qwen3:4b --timeout 30 --retries 1 --mt5 --symbol EURUSD
+```
+
+For a real failure followed by recovery, run the smoke test with an unused
+local port, then repeat against the actual server. The first command is
+expected to fail. A very short timeout can exercise the real timeout path,
+but only an observed timeout event establishes that it happened.
+
+```powershell
+.\.venv312\Scripts\python.exe -m trading_agent.replay.smoke --model qwen3:4b --url http://127.0.0.1:1 --timeout 1 --retries 0
+.\.venv312\Scripts\python.exe -m trading_agent.replay.smoke --model qwen3:4b --timeout 0.001 --retries 0
+.\.venv312\Scripts\python.exe -m trading_agent.replay.smoke --model qwen3:4b --timeout 30 --retries 1
+```
+
+Record the version, model, timeout events and subsequent `validated` event.
+For persisted events, run a short replay in **Ollama every candle** mode,
+then inspect the latest run. Confirm `validated` and any error events.
+
+```powershell
+$id = (Invoke-RestMethod http://127.0.0.1:8001/api/runs)[0].id
+Invoke-RestMethod "http://127.0.0.1:8001/api/runs/$id/events?kind=ai&limit=500" | ConvertTo-Json -Depth 8
+```
+
+For read-only MT5 symbol discovery and candle timestamps, run the following
+in PowerShell. It refuses non-demo accounts. Compare the returned UTC times
+with an independent UTC clock and broker documentation while the market is
+open. A stale tick cannot establish a clock offset.
+
+```powershell
+@'
+import MetaTrader5 as mt5
+from datetime import datetime, timezone
+if not mt5.initialize():
+    raise SystemExit(f"Initialize failed: {mt5.last_error()}")
+try:
+    account = mt5.account_info()
+    if account is None or account.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
+        raise SystemExit("A connected demo account is required")
+    print("Terminal version:", mt5.version())
+    print("EURUSD candidates:", [s.name for s in (mt5.symbols_get(group="*EURUSD*") or [])])
+    symbol = "EURUSD"  # replace with the broker's exact name
+    rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 1, 5)
+    if rates is None or len(rates) == 0:
+        raise SystemExit(f"No historical candles: {mt5.last_error()}")
+    print("UTC now:", datetime.now(timezone.utc))
+    for r in rates:
+        print(datetime.fromtimestamp(int(r["time"]), timezone.utc), float(r["close"]))
+finally:
+    mt5.shutdown()
+'@ | .\.venv312\Scripts\python.exe -
+```
+
+Check the symbol's session specification in MT5 and the broker's published
+holiday notices. Record the timezone, breaks, rollover and holiday dates.
+Compare them with the calendar configuration in [Broker sessions](BROKER_SESSIONS.md).
+The Python check above cannot establish a holiday schedule by itself.
+
+For interactive verification, build and start the application from the root.
+
+```powershell
+cd replay-ui
+npm ci
+npm run build
+cd ..
+.\.venv312\Scripts\python.exe -m trading_agent.replay.cli serve --port 8001
+```
+
+Open `http://127.0.0.1:8001`. Select a dataset and **Ollama every candle**.
+Check the timeout/retry controls, start a short replay, expand **Recent
+Ollama events**, and inspect the browser console. Check pause, step, resume,
+speed, chart and journal. Record console errors and results. If a check cannot
+be performed, retain BLOCKED status.
+
+### Sign-off
+
+The automated foundation checks and production build are verified. Real
+Ollama, Windows MT5, broker schedules and interactive UI checks remain blocked.
+Phase 1 is not signed off and Phase 2 should wait for the remaining evidence.
+
 ## Prioritized delivery plan
 
 | Phase | Deliverable | Measurable acceptance |
