@@ -298,6 +298,36 @@ class ZoneTests(unittest.TestCase):
 
 
 class RegimeAndSyncTests(unittest.TestCase):
+    def test_reject_early_higher_close_and_outside_broker_session(self):
+        f = candles([100], "2026-01-04 12:00Z")
+        start = ms(f.index[0])
+        f["close_ms"] = start + 60_000
+        with self.assertRaises(ValueError):
+            MarketIntelligence().analyze("T", "1h", f, as_of=start+120_000)
+        f = f.drop(columns="close_ms")
+        calendar = dict(name="weekday", timezone="UTC", weekly={"mon": [["09:00","17:00"]]})
+        with self.assertRaises(ValueError):
+            MarketIntelligence(calendar=calendar).analyze("T", "1m", f, as_of=start+60_000)
+
+    def test_calendar_daily_validation_across_dst(self):
+        from trading_agent.data.sessions import SessionCalendar
+        from trading_agent.replay.sessions import aggregate_session
+        from trading_agent.intelligence.engine import validate_calendar_bars
+        cal = SessionCalendar(name="NY", timezone="America/New_York",
+                              weekly={d: [["00:00","24:00"]] for d in ("sat","sun","mon")})
+        for day, hours in (("2026-03-08",23), ("2026-11-01",25)):
+            a, b = cal.trading_day(pd.Timestamp(day).date())
+            self.assertEqual((b-a)//3_600_000, hours)
+            idx = pd.date_range(pd.Timestamp(a,unit="ms",tz="UTC"), periods=hours*60, freq="min")
+            f = pd.DataFrame(dict(open=100.,high=101.,low=99.,close=100.,volume=1.),index=idx)
+            daily = aggregate_session(f,"1d",cal)
+            self.assertEqual(len(daily), 1)
+            validate_calendar_bars(daily, "1d", cal)
+            invalid = daily.copy()
+            invalid["close_ms"] -= 60_000
+            with self.assertRaises(ValueError):
+                validate_calendar_bars(invalid,"1d",cal)
+
     def test_volatility_expansion_and_contraction(self):
         f = candles([100+i*.1 for i in range(80)] +
                     [108+(i%2)*12 for i in range(35)] +

@@ -40,13 +40,14 @@ class Liquidity:
                     self.book.revise(ident, at, lifecycle="expired")
                     del self.active[ident]
                 elif (row.close < state["opposite"] if buy else row.close > state["opposite"]):
-                    self.book.revise(ident, at, lifecycle="rejected", rejection_price=float(row.close))
+                    self.book.revise(ident, at, lifecycle="rejected", rejection_price=float(row.close),
+                                     rejected_at=at)
                     del self.active[ident]
             elif beyond:
                 self.book.revise(ident, at, lifecycle="broken")
                 del self.active[ident]
             elif crossed:
-                self.book.revise(ident, at, lifecycle="swept", sweep_price=extreme)
+                self.book.revise(ident, at, lifecycle="swept", sweep_price=extreme, swept_at=at)
                 state.update(state="swept", index=index, opposite=float(row.low if buy else row.high))
             elif touched and status != "touched":
                 self.book.revise(ident, at, lifecycle="touched")

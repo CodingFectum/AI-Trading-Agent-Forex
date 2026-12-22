@@ -2,9 +2,12 @@
 from dataclasses import asdict
 
 import pandas as pd
+import numpy as np
+from datetime import datetime, timedelta
 
 from trading_agent.replay.data import validate_frame
-from trading_agent.replay.sessions import aggregate_session, calendar_from_config, close_times
+from trading_agent.replay.sessions import aggregate_session, calendar_from_config, close_times, DURATIONS
+from trading_agent.data.sessions import MINUTE
 from trading_agent.replay.data import aggregate
 
 from .config import IntelligenceConfig
@@ -32,12 +35,45 @@ def closed_frame(bars, timeframe, as_of):
         return candidates.copy()
     ends = close_times(candidates, timeframe)
     starts = candidates.index.as_unit("ms").asi8
+    if timeframe != "1d" and (starts % (DURATIONS[timeframe]*MINUTE) != 0).any():
+        raise ValueError("Intraday candles must align to UTC timeframe boundaries")
+    if "close_ms" in candidates:
+        # Intraday bars have fixed UTC duration, including broker-session bars.
+        # Daily session bars may instead close at a DST-aware local rollover.
+        if timeframe != "1d" and (ends != starts + DURATIONS[timeframe]*MINUTE).any():
+            raise ValueError("Intraday close_ms must match the timeframe duration")
+        if timeframe == "1d" and ((ends-starts < 23*60*MINUTE) | (ends-starts > 25*60*MINUTE)).any():
+            raise ValueError("Daily close_ms must span a 23–25 hour trading day")
     if (ends <= starts).any() or (ends[1:] <= ends[:-1]).any() or (ends[:-1] > starts[1:]).any():
         raise ValueError("Candle close times must be ordered and non-overlapping")
     closed = candidates.loc[ends <= int(as_of)].copy()
     if not closed.empty:
         validate_frame(closed)
     return closed
+
+
+def validate_calendar_bars(bars, timeframe, calendar):
+    """Reject independent bars outside the configured broker schedule."""
+    if bars.empty:
+        return
+    cal = calendar_from_config(calendar)
+    starts, ends = bars.index.as_unit("ms").asi8, close_times(bars, timeframe)
+    if timeframe == "1d":
+        for start, end in zip(starts, ends):
+            day = datetime.fromtimestamp(int(start)/1000, cal.zone).date()
+            if int(start) != cal.boundary(day, cal.roll):
+                day -= timedelta(days=1)
+            a, b = cal.trading_day(day)
+            if (start, end) != (a, b) or not cal.windows(a, b):
+                raise ValueError("Daily candle does not match broker trading day")
+        return
+    windows = cal.windows(int(starts[0]), int(ends[-1]))
+    if not windows:
+        raise ValueError("Candles outside broker session")
+    left, right = np.array(windows, dtype="int64").T
+    pos = np.searchsorted(left, starts, side="right") - 1
+    if ((pos < 0) | (ends > right[np.maximum(pos, 0)])).any():
+        raise ValueError("Candle crosses or lies outside broker session")
 
 
 class MarketIntelligence:
@@ -47,6 +83,12 @@ class MarketIntelligence:
 
     def analyze(self, symbol, timeframe, bars, *, as_of, include_history=False):
         bars = closed_frame(bars, timeframe, as_of)
+        if self.calendar:
+            validate_calendar_bars(bars, timeframe, self.calendar)
+        elif timeframe == "1d" and not bars.empty:
+            starts = bars.index.as_unit("ms").asi8
+            if (starts % (1440*MINUTE) != 0).any() or (close_times(bars, timeframe) != starts+1440*MINUTE).any():
+                raise ValueError("Non-UTC daily candles require a broker calendar")
         book = EvidenceBook(symbol, timeframe)
         if bars.empty:
             return dict(symbol=symbol, timeframe=timeframe, as_of=int(as_of),

@@ -4,12 +4,12 @@ class Zones:
         self.book, self.c = book, config
         self.active = {}
 
-    def add(self, kind, direction, at, lo, hi, origin, key, method):
+    def add(self, kind, direction, at, lo, hi, origin, key, method, **metadata):
         if hi <= lo:
             return None
         f = self.book.add(kind, direction, at, lo, hi, method,
             "close beyond distal boundary or maximum age", *key, origin=origin,
-            lifecycle="fresh", mitigation="none", freshness="fresh", invalidated=False)
+            lifecycle="fresh", mitigation="none", freshness="fresh", invalidated=False, **metadata)
         self.active[f.id] = (f, self.index)
         return f
 
@@ -24,7 +24,7 @@ class Zones:
                 if invalid and hit and (row.low <= f.lower if bull else row.high >= f.upper):
                     self.book.revise(ident, at, mitigation="full", freshness="used")
                 self.book.revise(ident, at, lifecycle="invalidated" if invalid else "expired",
-                                 invalidated=bool(invalid))
+                                 invalidated=bool(invalid), ended_at=at)
                 del self.active[ident]
                 if invalid and f.type in ("fvg", "order_block"):
                     kind = "inverse_fvg" if f.type == "fvg" else "breaker_block"
@@ -39,7 +39,9 @@ class Zones:
             mitigation = "full" if full or prior == "full" else "partial"
             if mitigation != prior:
                 self.book.revise(ident, at, lifecycle="mitigated" if mitigation == "full" else "partial",
-                                 mitigation=mitigation, freshness="used")
+                                 mitigation=mitigation, freshness="used",
+                                 first_touch_at=self.book.features[ident].metadata.get("first_touch_at", at),
+                                 **({"full_mitigation_at": at} if mitigation == "full" else {}))
             # A retested order block that closes away from the proximal edge.
             if f.type == "order_block" and prior == "none" and (
                 row.close > f.upper if bull else row.close < f.lower):
@@ -70,7 +72,8 @@ class Zones:
                 opposite = candle.close < candle.open if side == "bullish" else candle.close > candle.open
                 if opposite:
                     self.add("order_block", side, at, float(candle.low), float(candle.high),
-                             event.id, (event.id,), "last opposite candle before structure break")
+                             event.id, (event.id,), "last opposite candle before structure break",
+                             source_candle_time=stamp)
                     break
         for swing in swings:
             p = swing.metadata["pivot_time"]
@@ -92,17 +95,21 @@ class DealingRange:
     def __init__(self, book):
         self.book = book
         self.current = None
+        self.position = None
+        self.position_since = None
 
     def step(self, high, low, price, at):
         if not high or not low or high.upper <= low.lower:
             if self.current:
                 self.book.revise(self.current[1], at, lifecycle="invalidated")
                 self.current = None
+                self.position = None
             return
         key = (high.id, low.id)
         if self.current and self.current[0] != key:
             self.book.revise(self.current[1], at, lifecycle="invalidated")
             self.current = None
+            self.position = None
         if not self.current:
             f = self.book.add("premium_discount", "neutral", at, low.lower, high.upper,
                 "midpoint of latest external swing pair", "external swing pair changes",
@@ -110,5 +117,9 @@ class DealingRange:
             self.current = key, f.id
         midpoint = (high.upper+low.lower)/2
         position = "premium" if price > midpoint else "discount" if price < midpoint else "equilibrium"
+        outside = price < low.lower or price > high.upper
+        state = position, outside
+        if state != self.position:
+            self.position, self.position_since = state, at
         self.book.revise(self.current[1], at, position=position, midpoint=midpoint,
-                         outside=price < low.lower or price > high.upper)
+                         outside=outside, position_since=self.position_since)
