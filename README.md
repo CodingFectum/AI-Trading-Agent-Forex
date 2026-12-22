@@ -346,3 +346,7 @@ terminal feed. An LLM provider and credentials or a configured local model
 are required for AI decisions. No credentials or historical CSV are included.
 
 Run tests with `python -m unittest discover -s tests`.
+
+## Historical multi-pair replay
+
+See [Replay setup and dashboard](docs/REPLAY.md) for CSV imports, playback and MT5 demo integration.

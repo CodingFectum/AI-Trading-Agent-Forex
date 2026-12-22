@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+replay = ["fastapi>=0.115", "uvicorn[standard]>=0.30"]
 dashboard = ["streamlit>=1.46", "plotly>=6", "psutil>=5.9"]
 # Stocks and ETFs. curl_cffi is held below 0.17 because newer releases need a cffi
 # version that ccxt's pin (cffi==2.0.0) excludes; pip reports a mismatch with
@@ -33,6 +34,7 @@ mt5 = ["MetaTrader5>=5.0.45"]
 
 [project.scripts]
 trader = "trading_agent.cli:main"
+replay = "trading_agent.replay.cli:main"
 
 # Windowless launcher for the desktop app (needs the "dashboard" extra).
 [project.gui-scripts]
