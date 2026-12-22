@@ -1,6 +1,6 @@
 export type Json = Record<string, any>;
 export type Dataset = {symbol:string;start:number;end:number;candles:number};
-export type Candle = {time:number;open:number;high:number;low:number;close:number;volume:number;ema20?:number|null;ema50?:number|null};
+export type Candle = {time:number;close_time?:number;open:number;high:number;low:number;close:number;volume:number;ema20?:number|null;ema50?:number|null};
 export type Feature = {id:string;type:string;direction:string;timeframe:string;timestamp:number;updated_at:number;
   lower:number;upper:number;method:string;confirmation:string;lifecycle:string;invalidation:string;metadata:Json;origin?:string};
 export type Strategy = {strategy_id:string;strategy_name:string;symbol:string;timeframe:string;direction:string;status:string;
@@ -17,7 +17,7 @@ export type Analysis = {symbol:string;timeframe:string;as_of:number;lookback_min
   signals:{signals:Signal[];decisions:Json[];transitions:Json[];overlaps:Json[]}|null;signal_mode:string};
 export type Experiment = {id:string;name:string;status:string;progress:number;error?:string;dataset_id:string};
 export type ExperimentView = {id:string;status:string;progress:number;error?:string;spec:Json;report:null|Json};
-export const timeframes = ['1m','5m','15m','1h','4h'] as const;
+export const timeframes = ['1m','5m','15m','1h','4h','1d'] as const;
 export const duration:Record<string,number>={ '1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000,'1d':86400000 };
 export const labels:Record<string,string>={'1m':'M1','5m':'M5','15m':'M15','1h':'H1','4h':'H4','1d':'D1'};
 export const date = (n:number|null|undefined) => n==null?'—':new Date(n).toISOString().replace('T',' ').slice(0,16)+' UTC';

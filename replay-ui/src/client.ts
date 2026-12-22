@@ -1,4 +1,5 @@
-import {useEffect,useState,useRef as ReactUseRef} from 'react';
+import {useEffect,useState,useRef} from 'react';
+import {connectJobUpdates} from './job-stream';
 
 export async function request<T>(path:string, options:RequestInit={}):Promise<T> {
   const res=await fetch(path,{...options,headers:{...(options.body?{'Content-Type':'application/json'}:{}),...options.headers}});
@@ -23,27 +24,16 @@ export const post = <T>(path:string,body?:unknown) => request<T>(path,{method:'P
 /** Job status is a full snapshot on each connection. REST is used while disconnected. */
 export function useJobUpdates(id:string, enabled:boolean, onUpdate:()=>void) {
   const [connection,setConnection]=useState('idle');
-  const callback=ReactUseRef(onUpdate);
+  const callback=useRef(onUpdate);
   callback.current=onUpdate;
   useEffect(()=>{
     if(!id||!enabled){setConnection('idle');return}
-    let active=true, socket:WebSocket|undefined, retry:number|undefined, poll:number|undefined;
-    let last='',seq=0,attempt=0;
-    const accept=(job:unknown)=>{const key=JSON.stringify(job);if(key!==last){last=key;callback.current()}};
-    const fallback=async()=>{try{const job=await request<Record<string,unknown>>('/api/terminal/jobs/'+encodeURIComponent(id));if(active)accept(job)}catch{/* retain last status */}};
-    const connect=()=>{
-      if(!active)return;
-      seq=0;setConnection('connecting');
-      socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/terminal/jobs/'+encodeURIComponent(id));
-      socket.onopen=()=>{attempt=0;setConnection('connected');if(poll)clearInterval(poll);poll=undefined};
-      socket.onmessage=e=>{try{const msg=JSON.parse(e.data);if(typeof msg.sequence==='number'&&msg.sequence>seq&&msg.job?.id===id){seq=msg.sequence;accept(msg.job)}}catch{/* ignore malformed events */}};
-      socket.onerror=()=>socket?.close();
-      socket.onclose=()=>{if(!active)return;setConnection('reconnecting · REST fallback');void fallback();
-        if(!poll)poll=window.setInterval(()=>void fallback(),5000);
-        retry=window.setTimeout(connect,Math.min(30000,1000*2**attempt++));};
-    };
-    connect();
-    return()=>{active=false;if(retry)clearTimeout(retry);if(poll)clearInterval(poll);socket?.close()};
+    return connectJobUpdates(id,()=>callback.current(),setConnection,{
+      open:url=>new WebSocket(url),
+      status:key=>request('/api/terminal/jobs/'+encodeURIComponent(key)),
+      schedule:(fn,ms)=>window.setTimeout(fn,ms),cancel:n=>window.clearTimeout(n),
+      origin:(location.protocol==='https:'?'wss://':'ws://')+location.host
+    });
   },[id,enabled]);
   return connection;
 }

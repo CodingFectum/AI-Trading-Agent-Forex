@@ -7,6 +7,7 @@ from urllib.request import urlopen
 from fastapi import APIRouter, HTTPException, Query
 
 from . import service as s
+from .cache import cached_snapshot
 
 router=APIRouter(prefix="/api/terminal",tags=["terminal"])
 
@@ -25,16 +26,17 @@ def catalog(): return call(s.catalog)
 
 @router.get("/candles")
 def candles(symbol:str, timeframe:str="15m", as_of:int=Query(0,ge=0),
-            limit:int=Query(150,ge=1,le=300), before:int|None=Query(None,ge=0)):
+            limit:int=Query(150,ge=1,le=300), before:int|None=Query(None,ge=0), experiment:str|None=None):
     if timeframe not in s.TF or not as_of: raise HTTPException(400,"Valid timeframe and as_of required")
-    return call(s.candles,symbol,timeframe,as_of,limit,before)
+    calendar=call(s.configured_calendar,experiment,symbol)
+    return call(s.candles,symbol,timeframe,as_of,limit,before,calendar)
 
 
 @router.get("/analysis")
 def analysis(symbol:str, timeframe:str="15m", as_of:int=Query(0,ge=0),
-             lookback:int=Query(10080,ge=60,le=129600), tick_size:float|None=Query(None,gt=0)):
+             lookback:int=Query(10080,ge=60,le=129600), tick_size:float|None=Query(None,gt=0), experiment:str|None=None):
     if timeframe not in s.TF or not as_of: raise HTTPException(400,"Valid timeframe and as_of required")
-    return call(s.snapshot,symbol,timeframe,as_of,lookback,tick_size)
+    return call(cached_snapshot,symbol,timeframe,as_of,lookback,tick_size,experiment)
 
 
 @router.get("/experiments")
@@ -96,3 +98,27 @@ def strategies(): return call(s.strategy_catalog)
 @router.get("/experiments/{ident}/trades/{trade_id}")
 def trade(ident:str,trade_id:str,window:int=Query(0,ge=0)):
     return call(s.trade_detail,ident,window,trade_id)
+
+
+from . import records
+
+
+@router.get("/experiments/{ident}/observations")
+def observations(ident:str,window:int=Query(0,ge=0),strategy:str="",state:str="",
+                 start:int=Query(0,ge=0),end:int=Query(0,ge=0),offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=200)):
+    return call(records.observations,ident,window,strategy,state,start,end,offset,limit)
+
+
+@router.get("/experiments/{ident}/trace")
+def trace(ident:str,kind:str,record_id:str,window:int=Query(0,ge=0)):
+    return call(records.trace,ident,window,kind,record_id)
+
+
+@router.get("/experiments/{ident}/portfolio")
+def portfolio(ident:str,window:int=Query(0,ge=0)):
+    return call(records.portfolio,ident,window)
+
+
+@router.get("/quality")
+def quality(symbol:str,start:int=Query(...,ge=0),end:int=Query(...,ge=0),experiment:str|None=None):
+    return call(records.quality,symbol,start,end,experiment)

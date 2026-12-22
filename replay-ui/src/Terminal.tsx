@@ -1,5 +1,6 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import LegacyReplay from './LegacyReplay';
+import {HistoricalRecords,TracePanel,type TraceSeed} from './records-ui';
 import {request,post,useResource,useJobUpdates} from './client';
 import {CandleChart,Inspector,LineChart,Metrics,Notice,Panel,Status,Table,featureGroup} from './components';
 import {date,duration,labels,number,timeframes,title,type Analysis,type Candle,type Dataset,type Experiment,type ExperimentView,type Feature,type Json,type Signal,type Strategy} from './types';
@@ -11,8 +12,9 @@ const pages=[
  ['ai','AI Research Assistant','✧'],['timeline','Event Timeline','◷'],['health','System Health','⌘'],['settings','Settings','⚙']
 ] as const;
 const pageFromPath=()=>location.pathname==='/replay'?'replay':location.pathname.split('/')[2]||'overview';
-const groups=['Structure','Liquidity','FVG','Zones'] as const;
+const groups=['Structure','Liquidity','FVG','Zones','Regime'] as const;
 const fmt=(v:unknown)=>v==null?'—':typeof v==='number'?number(v,5):String(v);
+const candleClose=(b:Candle,tf:string)=>b.close_time??b.time+duration[tf];
 const utcInput=(ms:number|null)=>ms==null?'':new Date(ms).toISOString().slice(0,16);
 const query=(p:Record<string,string|number|undefined>)=>new URLSearchParams(Object.entries(p).filter(([,v])=>v!==undefined).map(([k,v])=>[k,String(v)])).toString();
 function ResourceState({loading,error,children}:{loading:boolean;error:string;children:React.ReactNode}){
@@ -49,6 +51,100 @@ function Distribution({bins,label}:{bins:Json[];label:string}){
    width={Math.max(1,600/bins.length-4)} height={b.count/max*115} fill="var(--accent)">
    <title>{`${number(b.lower,4)} to ${number(b.upper,4)} · ${b.count} trades`}</title></rect>)}
  </svg><div className="chart-caption"><span>{number(bins[0].lower,4)}</span><span>{number(bins.at(-1)?.upper,4)}</span></div></>
+}
+
+function QuantileRanges({rows}:{rows:{label:string;values:number[]}[]}){
+ const valid=rows.filter(r=>r.values?.length===3&&r.values.every(Number.isFinite));
+ if(!valid.length)return null;
+ const lo=Math.min(0,...valid.flatMap(r=>r.values)),hi=Math.max(0,...valid.flatMap(r=>r.values));
+ const x=(n:number)=>130+(n-lo)/(hi-lo||1)*380;
+ return <svg viewBox="0 0 600 100" role="img" aria-label="Monte Carlo percentile ranges">
+  {valid.map((r,i)=><g key={r.label}><text x="2" y={25+i*42} fill="var(--muted)" fontSize="13">{r.label}</text>
+   <line x1={x(r.values[0])} x2={x(r.values[2])} y1={20+i*42} y2={20+i*42} stroke="var(--accent)" strokeWidth="4"/>
+   <circle cx={x(r.values[1])} cy={20+i*42} r="5" fill="var(--accent)"/>
+   <title>{r.label}: {r.values.map(v=>number(v*100,2)+'%').join(' / ')}</title></g>)}
+ </svg>;
+}
+
+function ResearchDiagnostics({report,windowIndex}:{report:Json;windowIndex:number}){
+ const groups=report.groups||{}, regime=Object.entries(groups.regime||{}) as [string,Json][];
+ const selection=(report.selection||[]) as Json[];
+ const stress=Object.entries(report.windows?.[windowIndex]?.cost_stress||{}) as [string,Json][];
+ const mc=report.robustness?.monte_carlo?.[windowIndex];
+ return <Panel title="Research robustness">
+  <p className="muted">Stored Phase 6 results. Training and validation inform selection. Out-of-sample results are for evaluation only.</p>
+  <h3>Out-of-sample regime breakdown</h3><Table rows={regime} columns={[
+   {label:'Regime',render:([k])=>title(k)},{label:'Trades',render:([,v])=>fmt(v.trades)},
+   {label:'Net P&L',render:([,v])=>fmt(v.net_pnl)},{label:'Expectancy',render:([,v])=>fmt(v.expectancy)}]}/>
+  <h3>Candidate sensitivity · training / validation</h3>
+  <Table rows={selection.flatMap(s=>(s.evaluations||[]).map((e:Json)=>({window:s.window,...e})))} columns={[
+   {label:'Window',render:(r:Json)=>r.window+1},{label:'Candidate',render:(r:Json)=>r.id},
+   {label:'Train P&L',render:(r:Json)=>fmt(r.train?.closed_net_pnl)},
+   {label:'Validation P&L',render:(r:Json)=>fmt(r.validation?.closed_net_pnl)},
+   {label:'Validation trades',render:(r:Json)=>fmt(r.validation?.trades)}]}/>
+  <h3>Selected window · out-of-sample cost stress</h3><Table rows={stress} columns={[
+   {label:'Cost multiplier',render:([k])=>k},{label:'Net P&L',render:([,v])=>fmt(v.closed_net_pnl)},
+   {label:'Drawdown',render:([,v])=>v.max_drawdown==null?'—':number(v.max_drawdown*100)+'%'}]}/>
+  <h3>Monte Carlo and uncertainty</h3>
+  {!mc?.available&&<Notice>{mc?.reason||'No Monte Carlo result recorded for this window.'}</Notice>}
+  {mc?.available&&<><p className="muted">2.5th, median and 97.5th percentiles · conditional resampling</p>
+   <QuantileRanges rows={[{label:'Return',values:mc.return_quantiles},{label:'Drawdown',values:mc.drawdown_quantiles}]}/>
+   <JsonBlock value={mc}/></>}
+  <JsonBlock value={{bootstrap:report.windows?.[windowIndex]?.metrics?.bootstrap,
+   multiple_testing:report.multiple_testing,statistical_tests:report.statistical_tests}}/>
+  <h3>Strategy return correlation</h3>
+  {report.return_correlations?.available?<Table
+   rows={Object.entries(report.return_correlations.correlation||{}) as [string,Json][]}
+   columns={[{label:'Candidate',render:([k])=>k},...Object.keys(report.return_correlations.correlation||{}).map(k=>({
+    label:k,render:([,v]:[string,Json])=>fmt(v[k])}))]}/> :
+   <Notice>{report.return_correlations?.reason||'No aligned correlation series recorded.'}</Notice>}
+  <p className="muted">Small samples and dependent trades limit inference. A research label does not establish future performance.</p>
+ </Panel>
+}
+
+function QualityPanel({symbol,asOf,experiments}:{symbol:string;asOf:number;experiments:Experiment[]}){
+ const [experiment,setExperiment]=useState(''),[run,setRun]=useState('');
+ const key=symbol&&asOf?query({symbol,start:Math.max(0,asOf-7*86400000),end:asOf,experiment:experiment||undefined}):'';
+ const result=useResource<Json>(run&&run===key?'/api/terminal/quality?'+key:null);
+ return <Panel title="Data quality and specifications">
+  <div className="toolbar"><ExperimentPicker experiments={experiments} id={experiment} setId={v=>{setExperiment(v);setRun('')}}/>
+   <button disabled={!key} onClick={()=>setRun(key)}>Audit last 7 days</button></div>
+  <p className="muted">Raw replay data. An experiment supplies caller-verified specifications and calendar configuration when available.</p>
+  {result.loading&&<Notice>Auditing observed minutes…</Notice>}{result.error&&<Notice error>{result.error}</Notice>}
+  {result.data&&<><Metrics items={ [['Observed M1',number(result.data.rows,0)],
+   ['Gap intervals',number(result.data.gap_intervals,0)],['Last observed',result.data.to_utc||'—'],
+   ['Missing scheduled minutes',number(result.data.calendar?.missing_scheduled_minutes,0)]] }/>
+   <JsonBlock value={result.data}/></>}
+ </Panel>
+}
+
+function PortfolioRecords({experiment,windowIndex,onTrace}:{experiment:string;windowIndex:number;onTrace:(s:TraceSeed)=>void}){
+ const p=useResource<Json>(experiment?'/api/terminal/experiments/'+encodeURIComponent(experiment)+'/portfolio?window='+windowIndex:null);
+ return <Panel title="End-of-window positions and risk decisions">
+  {p.loading&&<Notice>Loading simulation records…</Notice>}{p.error&&<Notice error>{p.error}</Notice>}
+  {p.data&&<>
+   <h3>Open simulated positions</h3><Table rows={p.data.open_trades||[]} onSelect={(t:Json)=>onTrace({kind:'trade',id:t.trade_id})}
+    columns={[{label:'Instrument',render:(t:Json)=>t.symbol},{label:'Open volume',render:(t:Json)=>fmt(t.open_volume)},
+     {label:'Initial risk',render:(t:Json)=>fmt(t.initial_risk)},{label:'Unrealized',render:(t:Json)=>fmt(t.unrealized)}]}/>
+   <h3>Pending orders</h3><Table rows={p.data.pending_orders||[]} onSelect={(o:Json)=>onTrace({kind:'order',id:o.id})}
+    columns={[{label:'Order',render:(o:Json)=>o.id},{label:'Symbol',render:(o:Json)=>o.proposal?.symbol},{label:'Side',render:(o:Json)=>fmt(o.proposal?.side)},{label:'Remaining lots',render:(o:Json)=>fmt(o.remaining_volume)},{label:'State',render:(o:Json)=><Status value={o.state}/>}]} />
+   <h3>Risk decisions and sizing</h3><Table rows={p.data.risk_events||[]} onSelect={(e:Json)=>e.order_id?onTrace({kind:'order',id:e.order_id}):onTrace({kind:'signal',id:e.signal_id})}
+    columns={[{label:'Time',render:(e:Json)=>date(e.timestamp)},{label:'Event',render:(e:Json)=>e.kind},
+      {label:'Details',render:(e:Json)=>JSON.stringify(e.details)}]}/>
+   <h3>Exposure by instrument · entry basis</h3>
+   <p className="muted">{p.data.exposure?.basis}</p>
+   <Table rows={Object.entries(p.data.exposure?.instruments||{}) as [string,Json][]} columns={[
+    {label:'Instrument',render:([k])=>k},{label:'Buy lots',render:([,v])=>fmt(v.buy_lots)},
+    {label:'Sell lots',render:([,v])=>fmt(v.sell_lots)},{label:'Initial risk',render:([,v])=>fmt(v.initial_risk)}]}/>
+   <h3>Currency legs · native units</h3><Table rows={Object.entries(p.data.exposure?.currencies||{}) as [string,Json][]} columns={[
+    {label:'Currency',render:([k])=>k},{label:'Long units',render:([,v])=>fmt(v.long_units)},
+    {label:'Short units',render:([,v])=>fmt(v.short_units)}]}/>
+   <h3>Configured correlation groups</h3><JsonBlock value={p.data.exposure?.correlation_groups}/>
+   <h3>Available limit utilization</h3><JsonBlock value={p.data.exposure?.utilization}/>
+   <h3>Instrument specifications</h3><JsonBlock value={p.data.specifications}/>
+   <Notice>Unavailable in persisted reports · {(p.data.unavailable||[]).join('; ')}. No exposure values are inferred.</Notice>
+  </>}
+ </Panel>
 }
 
 function ExperimentEditor({draft,setDraft}:{draft:string;setDraft:(s:string)=>void}){
@@ -151,6 +247,7 @@ function ResearchPanel({experiments,id,setId,view,setWindow,windowIndex,onRefres
   <h3>Daily and monthly returns · fraction</h3><LineChart label="Daily returns" points={w.analytics.returns?.daily||[]}/>
   <LineChart label="Monthly returns" points={w.analytics.returns?.monthly||[]}/>
  </Panel>}
+ {mode!=='ai'&&<ResearchDiagnostics report={r} windowIndex={windowIndex}/>}
  {mode==='research'&&<Panel title="Robustness and limitations"><JsonBlock value={{cost_stress:r.windows?.[windowIndex]?.cost_stress,
   monte_carlo:r.robustness?.monte_carlo?.[windowIndex],multiple_testing:r.multiple_testing,limitations:r.limitations}}/></Panel>}
  {mode==='compare'&&<Panel title="Candidate performance"><JsonBlock value={r.comparison_summary}/></Panel>}
@@ -190,29 +287,33 @@ function Terminal(){
  const [symbol,setSymbol]=useState(''),[tf,setTf]=useState('15m');
  const [cursor,setCursor]=useState<number|null>(null),[before,setBefore]=useState<number|undefined>();
  const [tick,setTick]=useState(()=>localStorage.getItem('terminal-tick')||'');
+ const [calendarExp,setCalendarExp]=useState(''),[strategyState,setStrategyState]=useState('all'),[from,setFrom]=useState(''),[through,setThrough]=useState('');
  const [lookback,setLookback]=useState(10080),[evaluate,setEvaluate]=useState('');
  const [layers,setLayers]=useState<string[]>([...groups]),[ema,setEma]=useState(true);
  const [playing,setPlaying]=useState(false),[speed,setSpeed]=useState('1000');
  const [playEnd,setPlayEnd]=useState<number|undefined>(),[zoom,setZoom]=useState('150'),[layerType,setLayerType]=useState('all');
  const [item,setItem]=useState<unknown>(null),[filter,setFilter]=useState('all');
- const [exp,setExp]=useState(''),[windowIndex,setWindow]=useState(0),[offset,setOffset]=useState(0),[refresh,setRefresh]=useState(0);
+ const [exp,setExpRaw]=useState(''),[windowIndex,setWindow]=useState(0),[offset,setOffset]=useState(0),[refresh,setRefresh]=useState(0);
+ const setExp=(id:string)=>{setExpRaw(id);setTraceSeed(null)};
  const [checkAI,setCheckAI]=useState(false);
+ const [traceSeed,setTraceSeed]=useState<TraceSeed|null>(null);
+ const openTrace=(seed:TraceSeed)=>{setTraceSeed(seed);window.setTimeout(()=>document.getElementById('record-trace')?.scrollIntoView({behavior:'smooth'}),50)};
  const catalog=useResource<Dataset[]>('/api/terminal/catalog');
  const experiments=useResource<Experiment[]>('/api/terminal/experiments',refresh);
  const selected=catalog.data?.find(x=>x.symbol===symbol);
  const asOf=cursor??selected?.end??0;
- const candleUrl=symbol&&asOf?'/api/terminal/candles?'+query({symbol,timeframe:tf,as_of:playing&&playEnd?playEnd:asOf,limit:Number(zoom),before}):null;
+ const candleUrl=symbol&&asOf?'/api/terminal/candles?'+query({symbol,timeframe:tf,as_of:playing&&playEnd?playEnd:asOf,limit:Number(zoom),before,experiment:calendarExp||undefined}):null;
  const chart=useResource<{candles:Candle[];next_before:number|null}>(candleUrl);
- const markerUrl=exp&&chart.data?.candles.length?'/api/terminal/experiments/'+encodeURIComponent(exp)+'/markers?'+query({
-  symbol,start:chart.data.candles[0].time,end:Math.min(asOf,chart.data.candles.at(-1)!.time+duration[tf]),window:windowIndex}):null;
+ const markerUrl=exp&&experiments.data?.some(e=>e.id===exp&&e.status==='COMPLETED')&&chart.data?.candles.length?'/api/terminal/experiments/'+encodeURIComponent(exp)+'/markers?'+query({
+  symbol,start:chart.data.candles[0].time,end:Math.min(asOf,candleClose(chart.data.candles.at(-1)!,tf)),window:windowIndex}):null;
  const markers=useResource<{markers:Json[];total:number}>(markerUrl);
- const analysisKey=symbol&&asOf?query({symbol,timeframe:tf,as_of:asOf,lookback,tick_size:tick&&Number(tick)>0?Number(tick):undefined}):'';
+ const analysisKey=symbol&&asOf?query({symbol,timeframe:tf,as_of:asOf,lookback,tick_size:tick&&Number(tick)>0?Number(tick):undefined,experiment:calendarExp||undefined}):'';
  const analysis=useResource<Analysis>(evaluate&&evaluate===analysisKey?'/api/terminal/analysis?'+analysisKey:null);
  const view=useResource<ExperimentView>(exp?'/api/terminal/experiments/'+encodeURIComponent(exp)+'?'+query({window:windowIndex,offset}):null,refresh);
  const jobActive=!!exp&&['CREATED','VALIDATING','RUNNING'].includes(view.data?.status||'');
  const jobConnection=useJobUpdates(exp,jobActive,()=>setRefresh(n=>n+1));
  const health=useResource<Record<string,Json>>(page==='health'?'/api/terminal/health?check_ai='+checkAI:null,refresh);
- const changePage=(p:string)=>{history.pushState({},'',p==='replay'?'/replay':'/terminal/'+p);setPage(p);setMenu(false);setItem(null);setFilter('all');setPlaying(false)};
+ const changePage=(p:string)=>{history.pushState({},'',p==='replay'?'/replay':'/terminal/'+p);setPage(p);setMenu(false);setItem(null);setTraceSeed(null);setFilter('all');setPlaying(false)};
  useEffect(()=>{const pop=()=>{setPage(pageFromPath());setItem(null);setPlaying(false)};window.addEventListener('popstate',pop);return()=>window.removeEventListener('popstate',pop)},[]);
  useEffect(()=>{if(!symbol&&catalog.data?.length)setSymbol(catalog.data[0].symbol)},[catalog.data,symbol]);
  useEffect(()=>{localStorage.setItem('terminal-theme',theme)},[theme]);
@@ -221,10 +322,10 @@ function Terminal(){
   if(!playing||!chart.data?.candles.length)return;
   const bars=chart.data.candles;
   const timer=window.setTimeout(()=>{
-   const i=cursor==null?-1:bars.findIndex(b=>b.time+duration[tf]===cursor);
+   const i=cursor==null?-1:bars.findIndex(b=>candleClose(b,tf)===cursor);
    const next=bars[i+1];
    if(!next){setPlaying(false);return}
-   setCursor(next.time+duration[tf]);
+   setCursor(candleClose(next,tf));
   },Number(speed));
   return()=>clearTimeout(timer);
  },[playing,chart.data,cursor,tf,speed]);
@@ -232,6 +333,11 @@ function Terminal(){
  const chooseSymbol=(s:string)=>{setSymbol(s);resetMarket()};
  const chooseTf=(s:string)=>{setTf(s);resetMarket()};
  const inspect=(r:unknown)=>setItem(r);
+ const inspectEvidence=(r:Strategy|Signal)=>{
+  const ids='evidence_ids' in r?r.evidence_ids:[...r.supporting_evidence_ids,...r.conflicting_evidence_ids];
+  const all=Object.values(a?.timeframes||{}).flatMap(t=>t.features);
+  setItem({record:r,evidence:ids.map(id=>all.find(f=>f.id===id)||{id,state:'Not in returned snapshot'})});
+ };
  const inspectTrade=async(r:Json)=>{try{
   const detail=await request<Json>('/api/terminal/experiments/'+encodeURIComponent(exp)+'/trades/'+encodeURIComponent(r.trade_id)+'?window='+windowIndex);
   inspect(detail);
@@ -244,6 +350,8 @@ function Terminal(){
   <Select label="Timeframe" value={tf} onChange={chooseTf} options={timeframes.map(t=>[t,labels[t]])}/>
   <label className="control">Observation time · UTC<input type="datetime-local" value={utcInput(cursor??null)}
    onChange={e=>{const n=Date.parse(e.target.value+'Z');setCursor(Number.isFinite(n)?n:null);setBefore(undefined);setEvaluate('');setPlaying(false)}}/></label>
+  <Select label="Calendar source" value={calendarExp} onChange={v=>{setCalendarExp(v);resetMarket()}}
+   options={[['','Strict UTC'],...(experiments.data||[]).map(e=>[e.id,e.name||e.id] as [string,string])]}/>
   <button className="subtle" onClick={resetMarket}>Latest</button>
  </div>;
  const runAnalysis=<div className="toolbar">
@@ -253,7 +361,7 @@ function Terminal(){
   <button disabled={!analysisKey||(!!tick&&!(Number(tick)>0))} onClick={()=>setEvaluate(analysisKey)}>Evaluate closed candles</button>
  </div>;
  const analysisState=<>{runAnalysis}<ResourceState loading={analysis.loading} error={analysis.error}>
-  {!a&&<Notice>Evaluate a historical cutoff to load authoritative engine outputs.</Notice>}
+  {!a&&<Notice>Evaluate a historical cutoff to load authoritative engine outputs. Long lookbacks can take minutes.</Notice>}
   {a&&<p className="muted">Historical evaluation · {date(a.as_of)} · {a.lookback_minutes.toLocaleString()} M1 minutes requested</p>}
  </ResourceState></>;
  const chartPanel=<Panel title="Historical price chart" action={<Status value="historical"/>}>
@@ -268,20 +376,23 @@ function Terminal(){
    options={((view.data?.report?.windows||[]) as Json[]).map((_,i)=>[String(i),'Window '+(i+1)])}/>}
   {markers.error&&<Notice error>{markers.error}</Notice>}
   <ResourceState loading={chart.loading} error={chart.error}>
-   <CandleChart bars={(chart.data?.candles||[]).filter(b=>!playing||cursor==null||b.time+duration[tf]<=cursor)}
+   <CandleChart bars={(chart.data?.candles||[]).filter(b=>!playing||cursor==null||candleClose(b,tf)<=cursor)}
     features={features.filter(f=>layers.includes(featureGroup(f))&&(layerType==='all'||f.type===layerType))}
-    markers={markers.data?.markers||[]} indicators={ema} onFeature={inspect} onCandle={b=>{setCursor(b.time+duration[tf]);setBefore(undefined);setEvaluate('');setPlaying(false);inspect(b)}}/>
+    markers={markers.data?.markers||[]} onMarker={m=>openTrace({kind:m.kind==='Signal observation'?'signal':'trade',id:m.id})} stepMs={duration[tf]} indicators={ema} onFeature={inspect} onCandle={b=>{setCursor(candleClose(b,tf));setBefore(undefined);setEvaluate('');setPlaying(false);inspect(b)}}/>
   </ResourceState>
-  <div className="toolbar"><button className="subtle" disabled={!chart.data?.next_before} onClick={()=>{setBefore(chart.data?.next_before??undefined);setPlaying(false)}}>Earlier candles</button>
+  <div className="toolbar"><button className="subtle" disabled={!chart.data?.next_before} onClick={()=>{setCursor(chart.data?.next_before??null);setBefore(undefined);setEvaluate('');setPlaying(false)}}>Earlier candles</button>
    <button className="subtle" onClick={()=>{
     if(playing){setPlaying(false);return}
     const bars=chart.data?.candles||[];if(!bars.length)return;
-    setPlayEnd(asOf);setCursor(bars[0].time+duration[tf]);setEvaluate('');setPlaying(true);
+    setPlayEnd(asOf);setCursor(candleClose(bars[0],tf));setEvaluate('');setPlaying(true);
    }}>{playing?'Pause':'Play loaded candles'}</button>
    <Select label="Playback interval" value={speed} onChange={setSpeed} options={[['1000','1 second'],['250','0.25 seconds']]}/>
    <button className="subtle" onClick={resetMarket}>Reset</button></div>
   <p className="muted">Overlays appear after evaluation. Changing the cutoff clears the evaluation. Playback only navigates loaded candles.</p>
  </Panel>;
+ const historicalRecords=<HistoricalRecords experiments={experiments.data||[]} experiment={exp}
+   setExperiment={v=>{setExp(v);setWindow(0)}} windowIndex={windowIndex}
+   setWindow={n=>{setWindow(n);setTraceSeed(null)}} onTrace={openTrace}/>;
  const titleText=page==='replay'?'Legacy Replay':pages.find(p=>p[0]===page)?.[1]||'Overview';
  let body:React.ReactNode;
  switch(page){
@@ -302,22 +413,27 @@ function Terminal(){
    ]}/><p className="muted">Showing up to 500 latest features from {a.timeframes[tf]?.total_features}.</p></Panel>}</>;break;
  case 'strategies': body=<>{controls}<Panel title="Strategy evaluation">{analysisState}
   {a&&<><Select label="Strategy" value={filter} onChange={setFilter} options={[['all','All strategies'],...a.strategy_catalog.map(s=>[s.id,title(s.id)+(s.enabled?'':' · disabled')] as [string,string])]}/>
-   <StrategyTable rows={a.strategies.filter(s=>filter==='all'||s.strategy_id===filter)} onInspect={inspect}/>
-   {!!a.strategy_errors.length&&<Notice error><JsonBlock value={a.strategy_errors}/></Notice>}</>}</Panel></>;break;
+   <div className="toolbar"><Select label="Setup status" value={strategyState} onChange={setStrategyState}
+    options={['all','NO_SETUP','WATCH','INCOMPLETE','COMPLETE','INVALIDATED','EXPIRED'].map(s=>[s,s])}/>
+    <label className="control">From UTC<input type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)}/></label>
+    <label className="control">Through UTC<input type="datetime-local" value={through} onChange={e=>setThrough(e.target.value)}/></label></div>
+   <StrategyTable rows={a.strategies.filter(s=>(filter==='all'||s.strategy_id===filter)&&(strategyState==='all'||s.status===strategyState)
+    &&(!from||s.evaluation_timestamp>=Date.parse(from+'Z'))&&(!through||s.evaluation_timestamp<=Date.parse(through+'Z')))} onInspect={inspectEvidence}/>
+   {!!a.strategy_errors.length&&<Notice error><JsonBlock value={a.strategy_errors}/></Notice>}</>}</Panel>{historicalRecords}</>;break;
  case 'signals': body=<>{controls}<Panel title="Point-in-time signals">{analysisState}
   {!tick&&<Notice>Enter the verified instrument tick size to evaluate signals.</Notice>}
   {a?.signals&&<><Select label="Signal state" value={filter} onChange={setFilter}
-   options={['all',...new Set(a.signals.signals.map(s=>s.status))].map(v=>[v,v==='all'?'All states':title(v)])}/><SignalTable rows={a.signals.signals.filter(s=>filter==='all'||s.status===filter)} onInspect={inspect}/>
+   options={['all',...new Set(a.signals.signals.map(s=>s.status))].map(v=>[v,v==='all'?'All states':title(v)])}/><SignalTable rows={a.signals.signals.filter(s=>filter==='all'||s.status===filter)} onInspect={inspectEvidence}/>
   <h3>Eligibility decisions and transitions</h3><JsonBlock value={{decisions:a.signals.decisions,transitions:a.signals.transitions,overlaps:a.signals.overlaps}}/></>}
   <p className="muted">Evidence score is not a probability of winning. Point-in-time results do not represent persisted signal history.</p>
-  </Panel></>;break;
+  </Panel>{historicalRecords}</>;break;
  case 'execution': case 'portfolio': case 'timeline':
   body=<><Panel title="Simulation report source"><ExperimentPicker experiments={experiments.data||[]} id={exp} setId={v=>{setExp(v);setWindow(0);setOffset(0)}}/>
    <ResourceState loading={view.loading} error={view.error}><Notice>Completed research simulations only. No broker orders or live positions are shown.</Notice></ResourceState>
    {view.data?.report&&<Select label="Evaluation window" value={String(windowIndex)} onChange={v=>{setWindow(Number(v));setOffset(0)}}
     options={(view.data.report.windows||[]).map((_:Json,i:number)=>[String(i),'Window '+(i+1)])}/>}
   </Panel>
-  {w&&page==='execution'&&<><Panel title="Simulated trades"><Table rows={w.trades||[]} onSelect={r=>void inspectTrade(r)} columns={[
+  {w&&page==='execution'&&<><Panel title="Simulated trades"><Table rows={w.trades||[]} onSelect={r=>openTrace({kind:'trade',id:r.trade_id})} columns={[
    {label:'Trade',render:(x:Json)=>fmt(x.trade_id)},{label:'Symbol',render:(x:Json)=>fmt(x.symbol)},{label:'Direction',render:(x:Json)=>fmt(x.side)},
    {label:'Net P&L',render:(x:Json)=>fmt(x.net)}]}/><p className="muted">Showing up to 200 of {w.trade_count} trades.</p></Panel>
    <Panel title="Order records"><JsonBlock value={w.orders}/></Panel></>}
@@ -331,7 +447,8 @@ function Terminal(){
    <h3>Execution assumptions</h3><JsonBlock value={w.execution}/>
    <p className="muted">End-of-window simulation accounting. Exposure history is not a live portfolio.</p>
   </Panel>}
-  {w&&page==='timeline'&&<Panel title="Simulation event timeline"><Table rows={w.timeline||[]} onSelect={inspect} columns={[
+  {w&&page==='portfolio'&&<PortfolioRecords experiment={exp} windowIndex={windowIndex} onTrace={openTrace}/>}
+  {w&&page==='timeline'&&<Panel title="Simulation event timeline"><Table rows={w.timeline||[]} onSelect={(r:Json)=>r.signal_id?openTrace({kind:'signal',id:r.signal_id}):r.order_id?openTrace({kind:'order',id:r.order_id}):inspect(r)} columns={[
     {label:'Time',render:(x:Json)=>date(x.time)},{label:'Event',render:(x:Json)=>fmt(x.kind)},{label:'Symbol',render:(x:Json)=>fmt(x.symbol)}]}/>
    <div className="toolbar"><button className="subtle" disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-100))}>Previous</button>
     <span>{offset} / {w.timeline_count}</span><button className="subtle" disabled={offset+100>=w.timeline_count} onClick={()=>setOffset(offset+100)}>Next</button></div></Panel>}
@@ -348,7 +465,8 @@ function Terminal(){
   <ResourceState loading={health.loading} error={health.error}>
    <Table rows={Object.entries(health.data||{})} columns={[{label:'Subsystem',render:([k])=>k},{label:'Status',render:([,v])=><Status value={v.state}/>},
     {label:'Detail',render:([,v])=>v.detail}]} onSelect={inspect}/>
-  </ResourceState><p className="muted">On-demand checks report unknown for engines without a continuous probe.</p></Panel>;break;
+  </ResourceState><p className="muted">On-demand checks report unknown for engines without a continuous probe.</p></Panel>;
+  break;
  case 'settings': body=<Panel title="Terminal preferences"><Select label="Theme" value={theme} onChange={setTheme} options={[['dark','Dark'],['light','Light']]}/>
   <label className="control">Verified tick size<input type="number" min="0" step="any" value={tick} onChange={e=>{setTick(e.target.value);setEvaluate('')}}/></label>
   <p className="muted">Preferences are stored in this browser. Verify tick size against your instrument specifications.</p></Panel>;break;
@@ -360,6 +478,7 @@ function Terminal(){
    {!catalog.data?.length&&<Notice>No historical instruments found. Import candles into the replay database first.</Notice>}
   </ResourceState></Panel>
   <Panel title="Market context">{analysisState}</Panel>
+  <QualityPanel symbol={symbol} asOf={asOf} experiments={experiments.data||[]}/>
   <Panel title="Research workspace"><ResourceState loading={experiments.loading} error={experiments.error}>
    <Table rows={experiments.data||[]} columns={[{label:'Experiment',render:e=>e.name},{label:'Status',render:e=><Status value={e.status}/>},
     {label:'Progress',render:e=>number(e.progress*100,0)+'%'}]} onSelect={e=>{setExp(e.id);changePage('research')}}/>
@@ -379,7 +498,9 @@ function Terminal(){
     <div><div className="kicker">INTELLIGENCE WORKSPACE</div><h1>{titleText}</h1></div>
     <div className="header-label"><span className="status info"><i/>Historical mode</span></div>
    </header>
-   <main className="terminal-main"><Boundary key={page}>{body}</Boundary></main>
+   <main className="terminal-main"><Boundary key={page}>{body}
+    {traceSeed&&exp&&<TracePanel experiment={exp} windowIndex={windowIndex} seed={traceSeed} onTrace={openTrace} onClose={()=>setTraceSeed(null)}/>}
+   </Boundary></main>
   </div>
   {item!=null&&<Inspector item={item as Json} onClose={()=>setItem(null)}/>}
  </div>;

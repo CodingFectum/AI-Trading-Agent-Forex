@@ -15,7 +15,7 @@ from trading_agent.strategy_engine import StrategyContext, StrategyRegistry
 from trading_agent.signal_engine import SignalEngine, SignalInput, Instrument
 from trading_agent.signal_engine.models import json_safe
 
-TF = {"1m":60000,"5m":300000,"15m":900000,"1h":3600000,"4h":14400000}
+TF = {"1m":60000,"5m":300000,"15m":900000,"1h":3600000,"4h":14400000,"1d":86400000}
 
 
 @contextmanager
@@ -47,30 +47,42 @@ def read_minutes(symbol, start, end):
     return frame
 
 
-def candles(symbol, tf, as_of, limit, before=None):
+def candles(symbol, tf, as_of, limit, before=None, calendar=None):
     step=TF[tf]
     end=min(as_of,before) if before is not None else as_of
     # Bounded fetch with room for weekend gaps; pagination can continue further back.
     start=max(0,end-step*limit*4-7*86400000)
     raw=read_minutes(symbol,start,end)
     if raw.empty: return {"candles":[],"next_before":None}
-    bars=aggregate(raw,tf)
-    bars=bars[(bars.index.as_unit("ms").asi8+step)<=end].copy()
+    if calendar:
+        from trading_agent.replay.sessions import aggregate_session, calendar_from_config, close_times
+        bars=aggregate_session(raw,tf,calendar_from_config(calendar))
+        bars=bars[close_times(bars,tf)<=end].copy()
+    else:
+        bars=aggregate(raw,tf)
+        bars=bars[(bars.index.as_unit("ms").asi8+step)<=end].copy()
     from trading_agent.indicators import ema
     for period in (20,50): bars[f"ema{period}"]=ema(bars.close,period)
     bars=bars.tail(limit)
-    items=[{"time":int(t.value//1000000),**{k:float(row[k]) for k in COLUMNS},
+    from trading_agent.replay.sessions import close_times
+    ends=close_times(bars,tf)
+    items=[{"time":int(t.value//1000000),"close_time":int(ends[i]),**{k:float(row[k]) for k in COLUMNS},
             **{k:float(row[k]) if pd.notna(row[k]) else None for k in ("ema20","ema50")}}
-           for t,row in bars.iterrows()]
+           for i,(t,row) in enumerate(bars.iterrows())]
     return {"candles":items,"next_before":items[0]["time"] if items else None}
 
 
-def snapshot(symbol, tf, as_of, lookback, tick_size=None):
+def snapshot(symbol, tf, as_of, lookback, tick_size=None, calendar=None):
     start=max(0,as_of-lookback*60000)
     raw=read_minutes(symbol,start,as_of)
     if raw.empty: raise ValueError("No candles available before this timestamp")
-    frames={k:aggregate(raw,k) for k in (*TF,"1d")}
-    snap=MarketIntelligence().snapshot(symbol,frames,as_of=as_of)
+    if calendar:
+        from trading_agent.replay.sessions import aggregate_session, calendar_from_config
+        cal=calendar_from_config(calendar)
+        frames={k:aggregate_session(raw,k,cal) for k in TF}
+    else:
+        frames={k:aggregate(raw,k) for k in TF}
+    snap=MarketIntelligence(calendar=calendar).snapshot(symbol,frames,as_of=as_of)
     base=frames[tf]
     registry=StrategyRegistry()
     results=[]
@@ -137,6 +149,7 @@ def experiment_view(ident, window=0, offset=0):
         "dataset_id":report.get("dataset_id"),"groups":report.get("groups"),
         "comparison_summary":report.get("comparison_summary"),"return_correlations":report.get("return_correlations"),
         "robustness":report.get("robustness"),"multiple_testing":report.get("multiple_testing"),
+        "statistical_tests":report.get("statistical_tests"),"shared_evidence":report.get("shared_evidence"),
         "limitations":report.get("limitations"),"selection":[{"window":s["window"],"selected":s["selected"],
             "evaluations":[{k:e[k] for k in ("id","train","validation")} for e in s["evaluations"]]}
             for s in report.get("selection",[])],
@@ -278,3 +291,22 @@ def visual_analytics(result, simulation):
             "balance":sample([[e["timestamp"],e["balance"]] for e in ledger]),
             "returns":periods,"pnl_histogram":histogram("net"),
             "r_histogram":histogram("r_multiple"),"duration_histogram":histogram("duration_ms")}
+
+
+def configured_calendar(ident,symbol):
+    if not ident: return None
+    with readonly(research_path()) as db:
+        row=db.execute("SELECT spec FROM research_experiments WHERE id=?",(ident,)).fetchone()
+    if row is None: raise KeyError(ident)
+    spec=json.loads(row["spec"])
+    instrument=spec.get("instruments",{}).get(symbol)
+    if not instrument or not instrument.get("verified"):
+        raise ValueError("Experiment has no verified instrument specification for this symbol")
+    name=instrument.get("session_calendar")
+    if name=="ALWAYS_OPEN": return None
+    if not name or name not in spec.get("calendars",{}):
+        raise ValueError("Experiment calendar is missing")
+    from trading_agent.replay.sessions import calendar_from_config
+    calendar=spec["calendars"][name]
+    calendar_from_config(calendar)
+    return calendar

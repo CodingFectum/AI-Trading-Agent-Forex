@@ -135,3 +135,117 @@ def test_visual_analytics_uses_recorded_equity_and_trades():
     assert view["balance"] == [[120000,90.]]
     assert sum(x["count"] for x in view["pnl_histogram"]) == 1
     assert view["returns"]["daily"][0][1] == pytest.approx(-.1)
+
+
+def test_record_trace_filters_and_portfolio(terminal_db):
+    import json
+    client,_=terminal_db
+    store=ResearchStore(service.research_path())
+    signal={"signal_id":"s1","source_setup_ids":["setup1"],"originating_strategy_ids":["breakout"],
+            "status":"QUALIFIED","symbol":"EURUSD"}
+    other={"signal_id":"s2","source_setup_ids":["other"],"originating_strategy_ids":["other"],
+           "status":"REJECTED","symbol":"EURUSD"}
+    result={"diagnostics":[{"time":100,"signals":[signal,other],"decisions":[
+        {"setup_id":"setup1","strategy_id":"breakout","eligibility":{"passed":True}},
+        {"setup_id":"other","strategy_id":"other","eligibility":{"passed":False,"reasons":["missing"]}}]}],
+        "simulation":{"orders":[{"id":"o1","proposal":{"signal_id":"s1","source_setup_ids":["setup1"]},
+                                 "state":"FILLED"}],
+            "trades":[{"trade_id":"t1","order_id":"o1","signal_id":"s1","open_volume":1}],
+            "events":[{"timestamp":101,"kind":"RISK_ACCEPTED","signal_id":"s1","order_id":"o1"},
+                      {"timestamp":102,"kind":"FILL","signal_id":"s1","order_id":"o1","trade_id":"t1"},
+                      {"timestamp":103,"kind":"ORDER_REJECTED","signal_id":"s2","order_id":"other"}],
+            "ledger":[{"timestamp":102,"trade_id":"t1","order_id":"o1","signal_id":"s1","amount":-1}],
+            "account":{"equity":100},"risk":{"kill_switch":False},"specifications":{}}}
+    with store.connect() as db:
+        db.execute("INSERT INTO research_experiments(id,created,spec,status,report) VALUES (?,?,?,'COMPLETED',?)",
+                   ("trace","2026-01-01","{}",json.dumps({"windows":[{"result":result}]})))
+    obs=client.get("/api/terminal/experiments/trace/observations",params={"strategy":"breakout","state":"QUALIFIED"}).json()
+    assert obs["setup_count"]==1 and obs["signal_count"]==1
+    tr=client.get("/api/terminal/experiments/trace/trace",params={"kind":"trade","record_id":"t1"}).json()
+    assert tr["ids"]=={"setup":["setup1"],"signal":["s1"],"order":["o1"],"trade":["t1"]}
+    assert [e["kind"] for e in tr["events"]]==["RISK_ACCEPTED","FILL"]
+    assert tr["ledger"][0]["amount"]==-1 and "strategy setup details" in tr["missing"]
+    rejected=client.get("/api/terminal/experiments/trace/trace",params={"kind":"signal","record_id":"s2"}).json()
+    assert "order" in rejected["missing"]
+    p=client.get("/api/terminal/experiments/trace/portfolio").json()
+    assert p["mode"]=="END_OF_WINDOW_SIMULATION" and p["open_trades"][0]["trade_id"]=="t1"
+    assert p["risk_events"][0]["kind"]=="RISK_ACCEPTED"
+
+
+def test_explicit_calendar_audit_and_aggregation(terminal_db):
+    import json
+    client,frame=terminal_db
+    store=ResearchStore(service.research_path())
+    calendar={"name":"Test UTC break","timezone":"UTC",
+              "weekly":{"tue":[["00:00","00:30"],["01:00","24:00"]]}}
+    spec={"instruments":{"EURUSD":{"verified":True,"session_calendar":"test"}},"calendars":{"test":calendar}}
+    with store.connect() as db:
+        db.execute("INSERT INTO research_experiments(id,created,spec,status) VALUES (?,?,?,'CREATED')",
+                   ("calendar","2026-01-01",json.dumps(spec)))
+    start=int(frame.index[0].value//1_000_000)
+    end=start+360*60000
+    q=client.get("/api/terminal/quality",params={"symbol":"EURUSD","start":start,"end":end,"experiment":"calendar"}).json()
+    assert q["calendar"]["missing_scheduled_minutes"]==0
+    assert q["calendar"]["outside_session_rows"]==30
+    candles=client.get("/api/terminal/candles",params={"symbol":"EURUSD","timeframe":"15m","as_of":end,
+                                                       "experiment":"calendar"}).json()["candles"]
+    assert len(candles)==22
+    assert not any(start+30*60000<=b["time"]<start+60*60000 for b in candles)
+    assert client.get("/api/terminal/candles",params={"symbol":"GBPUSD","as_of":end,
+                                                       "experiment":"calendar"}).status_code==400
+
+
+def test_snapshot_cache_invalidates_on_version_change(monkeypatch):
+    from trading_agent.terminal import cache
+    cache._ready.clear()
+    version=[1]
+    calls=[]
+    monkeypatch.setattr(cache,"database_version",lambda:tuple(version))
+    monkeypatch.setattr(cache,"snapshot",lambda *args:calls.append(args) or {"version":version[0]})
+    a=cache.cached_snapshot("EURUSD","15m",1000,60)
+    assert cache.cached_snapshot("EURUSD","15m",1000,60) is a
+    version[0]=2
+    assert cache.cached_snapshot("EURUSD","15m",1000,60)["version"]==2
+    assert len(calls)==2
+    cache._ready.clear()
+
+
+def test_daily_chart_uses_broker_close_across_dst(tmp_path,monkeypatch):
+    import json
+    replay=str(tmp_path/"replay.sqlite")
+    research=str(tmp_path/"research.sqlite")
+    monkeypatch.setenv("REPLAY_DB",replay)
+    monkeypatch.setenv("RESEARCH_DB",research)
+    idx=pd.date_range("2026-03-08 05:00",periods=23*60,freq="min",tz="UTC")
+    frame=pd.DataFrame(dict(open=1.1,high=1.2,low=1.,close=1.1,volume=1),index=idx)
+    import_frame(replay,"EURUSD",frame)
+    store=ResearchStore(research)
+    calendar={"name":"NY full day test","timezone":"America/New_York","rollover":"00:00",
+              "weekly":{"sun":[["00:00","24:00"]]}}
+    spec={"instruments":{"EURUSD":{"verified":True,"session_calendar":"ny"}},"calendars":{"ny":calendar}}
+    with store.connect() as db:
+        db.execute("INSERT INTO research_experiments(id,created,spec,status) VALUES (?,?,?,'CREATED')",
+                   ("ny","2026-01-01",json.dumps(spec)))
+    client=TestClient(app)
+    start=int(idx[0].value//1_000_000)
+    end=start+23*3600000
+    params=dict(symbol="EURUSD",timeframe="1d",experiment="ny")
+    assert client.get("/api/terminal/candles",params={**params,"as_of":end-60000}).json()["candles"]==[]
+    bars=client.get("/api/terminal/candles",params={**params,"as_of":end}).json()["candles"]
+    assert len(bars)==1 and bars[0]["time"]==start and bars[0]["close_time"]==end
+
+
+def test_exposure_summary_uses_recorded_specs_and_native_units():
+    from trading_agent.terminal.records import exposure_summary
+    sim={"orders":[{"id":"o","proposal":{"side":"BUY"}}],
+         "trades":[{"order_id":"o","symbol":"EURUSD","entry":1.2,"open_volume":.5,"initial_risk":25}],
+         "specifications":{"EURUSD":{"base":"EUR","quote":"USD","contract_size":100000}},
+         "risk":{"max_positions":4,"max_drawdown":.1,"correlation_groups":[["fx",["EURUSD"]]]},
+         "account":{"drawdown":.02}}
+    e=exposure_summary(sim)
+    assert e["instruments"]["EURUSD"]["buy_lots"]==.5
+    assert e["currencies"]["EUR"]["long_units"]==50000
+    assert e["currencies"]["USD"]["short_units"]==60000
+    assert e["utilization"]["position_count_fraction"]==.25
+    assert e["utilization"]["current_drawdown_limit_fraction"]==pytest.approx(.2)
+    assert e["correlation_groups"][0]["members"]["EURUSD"]["initial_risk"]==25
