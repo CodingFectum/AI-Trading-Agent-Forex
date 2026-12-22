@@ -32,6 +32,8 @@ class RunRequest(BaseModel):
     warmup: int = Field(default=60, ge=55, le=6000)
     speed: int = 0
     model: str = "qwen3:4b"
+    ai_timeout: int = Field(default=30, ge=5, le=120)
+    ai_retries: int = Field(default=1, ge=0, le=2)
     # Override broker-specific contract, spread and lot specifications.
     instruments: dict[str, Instrument] | None = None
 
@@ -70,7 +72,7 @@ def start_run(req: RunRequest):
         leverage=req.leverage, risk=req.risk, max_positions=req.max_positions, daily_loss=req.daily_loss,
         max_exposure=req.max_exposure, commission_per_lot=req.commission_per_lot, slippage=req.slippage,
         warmup=req.warmup, instruments=specs)
-    return manager.start(settings, req.start, req.end, req.speed, req.model)
+    return manager.start(settings, req.start, req.end, req.speed, req.model, req.ai_timeout, req.ai_retries)
 
 
 @app.get("/api/runs")
@@ -98,7 +100,7 @@ def control(run_id: str, body: Control):
 
 @app.get("/api/runs/{run_id}/events")
 def events(run_id: str, kind: str = "trade", after: int = 0, limit: int = Query(500, ge=1, le=5000)):
-    if kind not in ("trade", "decision", "equity", "execution"):
+    if kind not in ("trade", "decision", "equity", "execution", "ai"):
         raise HTTPException(400, "Invalid event kind")
     try:
         return manager.events_page(run_id, kind, after, limit)

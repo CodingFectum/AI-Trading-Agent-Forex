@@ -81,3 +81,27 @@ view them. The same fields are recorded in the demo decision journal when the AI
 called. Hybrid skips the AI when the rule gate returns HOLD, so those rows have no
 AI analysis. Use Ollama every candle to request an assessment at every eligible
 decision close. Existing replay journals are unchanged.
+
+## Foundation data audit
+
+From the repository root, audit an imported symbol.
+
+```powershell
+.\.venv312\Scripts\python.exe -m trading_agent.replay.cli audit --symbol EURUSD
+```
+
+Gap counts include weekends, holidays and session breaks. Complete-bar counts
+use UTC-aligned bins and require every minute. A session calendar is not yet
+applied. Conflicting database overlaps now fail by default. Review the conflict
+before using `import --overlap first` or `--overlap last`. The existing
+`--duplicates` option controls duplicates within the CSV.
+
+Replay Ollama requests default to a 30-second socket timeout and one retry.
+After a failure, replay skips AI calls for four decision bars on the simulated
+clock and uses the deterministic baseline. Adjust the timeout and retries in
+the dashboard or via `ai_timeout` and `ai_retries` in the run
+API. Replay uses `REPLAY_OLLAMA_URL` if set, otherwise
+`http://127.0.0.1:11434`. View local AI event logs with
+`GET /api/runs/{id}/events?kind=ai`. Validated raw responses may contain market
+context; keep the database private. See [the audit](INTELLIGENCE_AUDIT.md) for
+limitations and the phased roadmap.

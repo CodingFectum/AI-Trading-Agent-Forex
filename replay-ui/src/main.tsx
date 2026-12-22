@@ -5,7 +5,8 @@ import './style.css';
 type Candle = {time:number; open:number; high:number; low:number; close:number};
 type Position = {symbol:string; side:string; lots:number; entry:number; stop:number; target:number};
 type Snapshot = {clock:number|null; equity:number; cash:number; margin:number; max_drawdown:number; trades:number; wins:number; return_pct:number; win_rate:number|null; profit_factor:number|null; positions:Position[]; charts:Record<string,Candle[]>; error?:string};
-type Run = {id:string; status:string; speed?:number; snapshot:Partial<Snapshot>; error?:string};
+type Run = {id:string; status:string; speed?:number; snapshot:Partial<Snapshot>; error?:string;
+  ai_status?:{status:string; symbol?:string; attempt?:number; model?:string; elapsed_seconds?:number; error?:string}|null};
 type Dataset = {symbol:string; start:number; end:number; candles:number};
 type MarketAnalysis = {market_state:string; expected_direction:string; setup_conditions:string; entry_trigger:string; invalidation:string};
 type EventRow = {analysis?:MarketAnalysis|null; outlook?:string; seq:number; time?:number; entry_time?:number; exit_time?:number; symbol?:string; action?:string; reason?:string; pnl?:number; equity?:number; drawdown?:number; side?:string};
@@ -50,6 +51,7 @@ function App() {
   const [tf,setTf]=useState('15m'),[mode,setMode]=useState('hybrid'),[model,setModel]=useState('qwen3:4b'),[speed,setSpeed]=useState(0);
   const [risk,setRisk]=useState('0.5'),[max,setMax]=useState('3'),[cash,setCash]=useState('10000');
   const [leverage,setLeverage]=useState('100'),[commission,setCommission]=useState('0');
+  const [aiTimeout,setAiTimeout]=useState('30'),[aiRetries,setAiRetries]=useState('1');
   const [start,setStart]=useState(''),[end,setEnd]=useState(''),[run,setRun]=useState<Run|null>(null);
   const [history,setHistory]=useState<{id:string;status:string}[]>([]),[equity,setEquity]=useState<EventRow[]>([]),[trades,setTrades]=useState<EventRow[]>([]),[decisions,setDecisions]=useState<EventRow[]>([]);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -90,6 +92,7 @@ function App() {
     try {
       const r=await api<Run>('/api/runs',{symbols:selected,timeframe:tf,mode,model,speed,
         cash:Number(cash),risk:Number(risk)/100,max_positions:Number(max),leverage:Number(leverage),commission_per_lot:Number(commission),
+        ai_timeout:Number(aiTimeout),ai_retries:Number(aiRetries),
         start:start?Date.parse(start+'T00:00:00Z'):null,end:end?Date.parse(end+'T00:00:00Z')+86400000:null});
       setRun(r);setPair(selected[0]||'');refresh();
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
@@ -109,7 +112,9 @@ function App() {
       <div className="fields">
         <label>Timeframe<select value={tf} onChange={e=>setTf(e.target.value)}>{['1m','5m','15m','30m','1h','4h','1d'].map(x=><option key={x}>{x}</option>)}</select></label>
         <label>Decision mode<select value={mode} onChange={e=>setMode(e.target.value)}><option value="rules">Rules</option><option value="hybrid">Hybrid Ollama</option><option value="llm">Ollama every candle</option></select></label>
-        {mode!=='rules'&&<label>Ollama model<input value={model} onChange={e=>setModel(e.target.value)}/></label>}
+        {mode!=='rules'&&<><label>Ollama model<input value={model} onChange={e=>setModel(e.target.value)}/></label>
+          <label>AI timeout (s)<input type="number" min="5" max="120" value={aiTimeout} onChange={e=>setAiTimeout(e.target.value)}/></label>
+          <label>AI retries<input type="number" min="0" max="2" value={aiRetries} onChange={e=>setAiRetries(e.target.value)}/></label></>}
         <label>Start UTC<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label>
         <label>End UTC<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
         <label>Balance USD<input type="number" min="1" value={cash} onChange={e=>setCash(e.target.value)}/></label>
@@ -128,6 +133,8 @@ function App() {
         <select aria-label="Playback speed" value={run?.speed??speed} onChange={e=>{const v=Number(e.target.value);setSpeed(v);if(live)void control('speed',v)}}>{[[0,'Max'],[1,'1 min/s'],[10,'10 min/s'],[100,'100 min/s'],[1000,'1000 min/s']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select>
         <span className="muted">{date(snap?.clock)}</span>
       </div>
+      {run?.ai_status&&<p className="muted">Ollama · {run.ai_status.symbol} · {run.ai_status.status}
+        {run.ai_status.error&&` (${run.ai_status.error}; fallback if retries exhausted)`}</p>}
       {run?.error&&<div className="error">{run.error}</div>}
       <div className="stats">{[['Equity',money(snap?.equity)],['Cash',money(snap?.cash)],['Drawdown',snap?.max_drawdown==null?'—':(snap.max_drawdown*100).toFixed(2)+'%'],['Closed trades',snap?.trades??'—'],['Margin',money(snap?.margin)],['Return',snap?.return_pct==null?'—':snap.return_pct.toFixed(2)+'%'],['Win rate',snap?.win_rate==null?'—':(snap.win_rate*100).toFixed(1)+'%'],['Profit factor',snap?.profit_factor?.toFixed(2)??'—']].map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</div>
     </section>

@@ -19,9 +19,11 @@ def encode(value):
 
 
 class Job:
-    def __init__(self, run_id, settings, start, end, speed, model, db=DB):
+    def __init__(self, run_id, settings, start, end, speed, model, db=DB, ai_timeout=30, ai_retries=1):
         self.id, self.settings, self.start, self.end = run_id, settings, start, end
         self.speed, self.model, self.db = speed, model, db
+        self.ai_timeout, self.ai_retries = ai_timeout, ai_retries
+        self.ai_status = None
         self.condition = threading.Condition()
         self.status = "loading"
         self.paused = False
@@ -36,7 +38,10 @@ class Job:
     def emit(self, kind, payload):
         self.seq += 1
         self.events.append((self.id, self.seq, kind, encode(payload)))
-        if len(self.events) >= 500:
+        if kind == "ai":
+            with self.condition:
+                self.ai_status = {k:v for k,v in payload.items() if k != "raw_response"}
+        if len(self.events) >= 500 or kind == "ai":
             self.flush()
 
     def flush(self):
@@ -61,7 +66,8 @@ class Job:
                 from trading_agent.config import LLMConfig
                 decider = HistoricalLLM(self.settings.timeframe, LLMConfig(
                     provider="ollama", model=self.model, structured_output="json_schema",
-                    options={"temperature": 0}))
+                    options={"temperature": 0}), timeout=self.ai_timeout, retries=self.ai_retries,
+                    emit=self.emit, cancelled=lambda: self.stopping)
             engine = Engine(self.settings, frames, self.start, self.end, decider, self.emit)
             with self.condition:
                 self.status = "paused" if self.paused else "running"
@@ -143,7 +149,7 @@ class Job:
         with self.condition:
             return dict(id=self.id, status=self.status, speed=self.speed, error=self.error,
                         config=asdict(self.settings), start=self.start, end=self.end,
-                        snapshot=self.snapshot)
+                        snapshot=self.snapshot, ai_status=self.ai_status)
 
 
 class Manager:
@@ -153,12 +159,13 @@ class Manager:
         with connect(db) as conn:
             conn.execute("UPDATE replay_runs SET status='interrupted' WHERE status IN ('loading','running','paused')")
 
-    def start(self, settings, start, end, speed=0, model="qwen3:4b"):
+    def start(self, settings, start, end, speed=0, model="qwen3:4b", ai_timeout=30, ai_retries=1):
         run_id = uuid.uuid4().hex
-        job = Job(run_id, settings, start, end, speed, model, self.db)
+        job = Job(run_id, settings, start, end, speed, model, self.db, ai_timeout, ai_retries)
         with connect(self.db) as db:
             db.execute("INSERT INTO replay_runs(id,config,status) VALUES (?,?,?)",
-                       (run_id, encode(dict(settings=asdict(settings), start=start, end=end, model=model)), "loading"))
+                       (run_id, encode(dict(settings=asdict(settings), start=start, end=end, model=model,
+                                   ai_timeout=ai_timeout, ai_retries=ai_retries)), "loading"))
         with self.lock:
             self.jobs[run_id] = job
         job.thread.start()

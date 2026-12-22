@@ -134,12 +134,18 @@ class PreparedRules:
 
 class HistoricalLLM:
     """Existing margin agent with historical-only context. No live news or broker calls."""
-    def __init__(self, timeframe, cfg=None):
+    def __init__(self, timeframe, cfg=None, *, timeout=30, retries=1, emit=None, cancelled=None):
+        import os
         from trading_agent.agent.margin import MarginLLMDecider
         from trading_agent.config import LLMConfig
-        self.agent = MarginLLMDecider(cfg or LLMConfig(provider="ollama", model="qwen3:4b"), timeframe,
-                                      asset_class="forex")
+        from .ollama import OllamaStructuredClient
+        cfg = cfg or LLMConfig(provider="ollama", model="qwen3:4b")
+        self.client = OllamaStructuredClient(cfg.model, timeout=timeout, retries=retries,
+            base_url=os.getenv("REPLAY_OLLAMA_URL", "http://127.0.0.1:11434"), emit=emit, cancelled=cancelled)
+        self.agent = MarginLLMDecider(cfg, timeframe, model=self.client, asset_class="forex")
         self.rules = Rules()
+        self.retry_after = 0
+        self.cooldown_ms = 4 * DURATION[timeframe]
 
     def decide(self, symbol, df, position, gated=False):
         from trading_agent.trader import Decision
@@ -149,6 +155,12 @@ class HistoricalLLM:
                 return setup
         # Pass only closed bars. Override the agent snapshot's higher-timeframe data
         # with complete UTC bins, excluding partial bins at the decision time.
+        from .ollama import OllamaFailure
+        clock = int(df.index[-1].value // 1_000_000) + DURATION[self.agent.timeframe]
+        self.client.context = dict(symbol=symbol, time=clock)
+        if clock < self.retry_after:
+            self.client.emit("ai", dict(**self.client.context, status="cooldown", model=self.client.model))
+            raise OllamaFailure("Ollama cooldown after failure")
         original = self.agent._market_snapshot
         def historical_snapshot(sym, bars, pos):
             snap, atr = original(sym, bars, pos)
@@ -175,6 +187,9 @@ class HistoricalLLM:
         self.agent._market_snapshot = historical_snapshot
         try:
             return self.agent.decide(symbol, df, position)
+        except OllamaFailure:
+            self.retry_after = clock + self.cooldown_ms
+            raise
         finally:
             self.agent._market_snapshot = original
 
@@ -360,8 +375,19 @@ class Engine:
                     if self.prepared is not None:
                         rule = self.prepared.decide(s, index, pos)
                         if isinstance(self.decider, HistoricalLLM):
-                            decision = (rule if self.s.mode == "hybrid" and rule.action == "hold"
-                                        else self.decider.decide(s, bars, pos))
+                            if self.s.mode == "hybrid" and rule.action == "hold":
+                                decision = rule
+                            else:
+                                from .ollama import OllamaFailure
+                                try:
+                                    decision = self.decider.decide(s, bars, pos)
+                                    if self.s.mode == "hybrid" and decision.action in ("long", "short") and decision.action != rule.action:
+                                        from trading_agent.trader import Decision
+                                        decision = Decision("hold", "AI direction disagrees with the eligible setup",
+                                                            analysis=decision.analysis, outlook=decision.outlook)
+                                except OllamaFailure as exc:
+                                    from dataclasses import replace
+                                    decision = replace(rule, reason=f"{rule.reason}; {exc}; deterministic fallback")
                         else:
                             decision = rule
                     else:

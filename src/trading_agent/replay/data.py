@@ -35,6 +35,40 @@ def connect(path):
         db.close()
 
 
+def validate_frame(frame):
+    """Validate an M1 frame without modifying the caller's data."""
+    if not isinstance(frame.index, pd.DatetimeIndex) or frame.index.tz is None:
+        raise ValueError("M1 timestamps must be timezone-aware")
+    if str(frame.index.tz) != "UTC":
+        raise ValueError("M1 timestamps must be normalized to UTC")
+    if frame.empty:
+        raise ValueError("No M1 candles")
+    if frame.index.has_duplicates or not frame.index.is_monotonic_increasing:
+        raise ValueError("M1 timestamps must be unique and chronological")
+    if (frame.index != frame.index.floor("min")).any():
+        raise ValueError("M1 timestamps must be minute aligned")
+    if not set(COLUMNS).issubset(frame.columns):
+        raise ValueError("Missing OHLCV columns")
+    values = frame[COLUMNS].to_numpy(dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError("Non-finite price or volume")
+    o, h, l, c, v = values.T
+    if ((h < np.maximum.reduce([o, l, c])) | (l > np.minimum.reduce([o, h, c])) |
+            (np.minimum.reduce([o, h, l, c]) <= 0) | (v < 0)).any():
+        raise ValueError("Invalid OHLCV values")
+
+
+def audit_frame(frame):
+    validate_frame(frame)
+    gaps = frame.index.to_series().diff().dropna()
+    gaps = gaps[gaps > pd.Timedelta(minutes=1)]
+    return dict(rows=len(frame), from_utc=frame.index[0].isoformat(),
+                to_utc=frame.index[-1].isoformat(), gap_intervals=len(gaps),
+                missing_minutes=int((gaps / pd.Timedelta(minutes=1) - 1).sum()),
+                complete_bars={tf: len(aggregate(frame, tf)) for tf in TIMEFRAMES},
+                gap_note="Includes weekends, holidays and session breaks; no session calendar applied")
+
+
 def read_csv(path, timezone, duplicates="error"):
     """Dukascopy-style YYYYMMDD HHMMSS;open;high;low;close;volume."""
     raw = pd.read_csv(path, sep=";", header=None, dtype=str, encoding="utf-8-sig")
@@ -54,25 +88,41 @@ def read_csv(path, timezone, duplicates="error"):
            (frame[["open", "high", "low", "close"]].min(axis=1) <= 0) | (frame.volume < 0))
     if bad.any():
         raise ValueError(f"{int(bad.sum())} invalid OHLCV rows")
+    backward_steps = int((idx.to_series().diff() < pd.Timedelta(0)).sum())
     count = int(idx.duplicated().sum())
     if count and duplicates == "error":
         raise ValueError(f"{count} duplicate timestamps")
     if duplicates not in ("error", "first", "last"):
         raise ValueError("Invalid duplicate policy")
     frame = frame[~idx.duplicated(keep="first" if duplicates == "error" else duplicates)].sort_index()
-    return frame, {"rows": len(frame), "duplicates": count,
+    validate_frame(frame)
+    return frame, {"rows": len(frame), "duplicates": count, "backward_steps": backward_steps,
                    "gaps": int((frame.index.to_series().diff() > pd.Timedelta(minutes=1)).sum())}
 
 
-def import_frame(path, symbol, frame):
-    # Explicit upsert supports importing multiple monthly files for the same symbol.
+def import_frame(path, symbol, frame, overlap="error"):
+    """Atomically import M1 bars. Identical overlaps are idempotent."""
+    validate_frame(frame)
+    if overlap not in ("error", "first", "last"):
+        raise ValueError("Invalid overlap policy")
     symbol = symbol.upper().strip()
     if not symbol or not symbol.replace(".", "").replace("_", "").isalnum():
         raise ValueError("Invalid symbol")
     rows = ((symbol, int(t.value // 1_000_000), *map(float, row))
             for t, row in zip(frame.index, frame[COLUMNS].itertuples(index=False, name=None)))
     with connect(path) as db:
-        db.executemany("INSERT OR REPLACE INTO replay_candles VALUES (?,?,?,?,?,?,?)", rows)
+        db.execute("CREATE TEMP TABLE incoming AS SELECT * FROM replay_candles WHERE 0")
+        db.executemany("INSERT INTO incoming VALUES (?,?,?,?,?,?,?)", rows)
+        same_key = "a.symbol=b.symbol AND a.ts=b.ts"
+        different = " OR ".join(f"a.{col} != b.{col}" for col in COLUMNS)
+        existing = db.execute(f"SELECT COUNT(*) FROM incoming a JOIN replay_candles b ON {same_key}").fetchone()[0]
+        conflicts = db.execute(f"SELECT COUNT(*) FROM incoming a JOIN replay_candles b ON {same_key} WHERE {different}").fetchone()[0]
+        if conflicts and overlap == "error":
+            raise ValueError(f"{conflicts} conflicting stored candles for {symbol}; review or use --overlap first/last")
+        verb = "INSERT OR REPLACE" if overlap == "last" else "INSERT OR IGNORE"
+        db.execute(f"{verb} INTO replay_candles SELECT * FROM incoming WHERE 1")
+    return dict(inserted=len(frame)-existing, identical=existing-conflicts,
+                conflicts=conflicts, overwritten=conflicts if overlap == "last" else 0)
 
 
 def datasets(path):
@@ -98,6 +148,7 @@ def load_frame(path, symbol, start=None, end=None):
 
 
 def aggregate(frame, timeframe):
+    validate_frame(frame)
     if timeframe not in TIMEFRAMES:
         raise ValueError("Unsupported timeframe")
     if timeframe == "1m":
