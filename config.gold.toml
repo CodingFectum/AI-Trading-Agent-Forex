@@ -42,13 +42,14 @@ no_entry_hours_before_weekend = 2.0   # no new position in the last 2 hours befo
 close_before_weekend_minutes = 30     # open positions are closed 30 minutes before it; 0 = keep them
 
 [llm]
-provider = "anthropic"
-model = "claude-opus-5-5"
+provider = "ollama"
+model = "qwen3:4b"
 structured_output = "json_schema"
 min_confidence = 0.6
 
 [llm.options]
 max_tokens = 16000
+num_predict = 4096
 
 [alerts]
 telegram = true
