@@ -13,3 +13,5 @@ __pycache__/
 
 /replay-ui/node_modules/
 /replay-ui/dist/
+
+/replay-ui/*.tsbuildinfo

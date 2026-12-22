@@ -34,7 +34,7 @@ def build_decider(cfg: Config, force_llm: bool = False):
 
             context.pop("followed_traders", None)   # that feed covers crypto only
             context["quote"] = _quote_context(cfg.data.exchange)
-            context["session"] = _session_context
+            context["session"] = lambda symbol: _session_context(symbol, cfg.mt5.sessions, cfg.mt5.extended_closure_hours)
             return MarginLLMDecider(cfg.llm, cfg.paper.timeframe, limits=cfg.mt5, context=context,
                                     event_blackout_minutes=cfg.news.event_blackout_minutes if cfg.news.enabled else 0,
                                     asset_class="leveraged contracts (gold, forex, indices) at an MT5 broker")
@@ -50,12 +50,13 @@ def build_decider(cfg: Config, force_llm: bool = False):
     return StrategyDecider(build_strategy(cfg.paper.strategy, cfg.paper.params))
 
 
-def _session_context(symbol: str) -> dict:
+def _session_context(symbol: str, sessions=None, minimum_hours=24) -> dict:
+    import math
     import time
+    from trading_agent.data.sessions import hours_until_extended_close
 
-    from trading_agent.data.mt5 import hours_to_weekend_close
-
-    return {"hours_until_weekend_close": round(hours_to_weekend_close(time.time()), 1)}
+    hours = hours_until_extended_close(symbol, int(time.time()*1000), sessions or {}, minimum_hours)
+    return {"hours_until_weekend_close": round(hours, 1) if math.isfinite(hours) else None}
 
 
 def _quote_context(exchange_id: str):

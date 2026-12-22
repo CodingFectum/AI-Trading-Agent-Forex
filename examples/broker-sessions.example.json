@@ -1,0 +1,18 @@
+{
+  "EURUSD": {
+    "name": "Illustrative New York schedule, verify with broker",
+    "timezone": "America/New_York",
+    "rollover": "17:00",
+    "weekly": {
+      "sun": [["17:00", "24:00"]],
+      "mon": [["00:00", "24:00"]],
+      "tue": [["00:00", "24:00"]],
+      "wed": [["00:00", "24:00"]],
+      "thu": [["00:00", "24:00"]],
+      "fri": [["00:00", "17:00"]]
+    },
+    "closed_dates": [],
+    "overrides": {},
+    "ambiguous": "raise"
+  }
+}

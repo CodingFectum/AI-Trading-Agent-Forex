@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import json
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,6 +22,10 @@ def connect(path):
     CREATE TABLE IF NOT EXISTS replay_candles (
       symbol TEXT NOT NULL, ts INTEGER NOT NULL, open REAL NOT NULL, high REAL NOT NULL,
       low REAL NOT NULL, close REAL NOT NULL, volume REAL NOT NULL, PRIMARY KEY(symbol,ts));
+    CREATE TABLE IF NOT EXISTS replay_imports (
+      id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, first_ts INTEGER NOT NULL,
+      last_ts INTEGER NOT NULL, recorded_utc TEXT NOT NULL, provenance TEXT NOT NULL,
+      result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS replay_runs (
       id TEXT PRIMARY KEY, config TEXT NOT NULL, status TEXT NOT NULL, summary TEXT);
     CREATE TABLE IF NOT EXISTS replay_events (
@@ -100,7 +105,7 @@ def read_csv(path, timezone, duplicates="error"):
                    "gaps": int((frame.index.to_series().diff() > pd.Timedelta(minutes=1)).sum())}
 
 
-def import_frame(path, symbol, frame, overlap="error"):
+def import_frame(path, symbol, frame, overlap="error", provenance=None):
     """Atomically import M1 bars. Identical overlaps are idempotent."""
     validate_frame(frame)
     if overlap not in ("error", "first", "last"):
@@ -121,8 +126,15 @@ def import_frame(path, symbol, frame, overlap="error"):
             raise ValueError(f"{conflicts} conflicting stored candles for {symbol}; review or use --overlap first/last")
         verb = "INSERT OR REPLACE" if overlap == "last" else "INSERT OR IGNORE"
         db.execute(f"{verb} INTO replay_candles SELECT * FROM incoming WHERE 1")
-    return dict(inserted=len(frame)-existing, identical=existing-conflicts,
-                conflicts=conflicts, overwritten=conflicts if overlap == "last" else 0)
+        result = dict(inserted=len(frame)-existing, identical=existing-conflicts,
+                      conflicts=conflicts, overwritten=conflicts if overlap == "last" else 0)
+        if provenance is not None:
+            from datetime import datetime, timezone
+            db.execute("INSERT INTO replay_imports(symbol,first_ts,last_ts,recorded_utc,provenance,result) VALUES (?,?,?,?,?,?)",
+                (symbol, int(frame.index[0].value//1_000_000), int(frame.index[-1].value//1_000_000),
+                 datetime.now(timezone.utc).isoformat(), json.dumps({**provenance, "overlap": overlap}),
+                 json.dumps(result)))
+    return result
 
 
 def datasets(path):
@@ -161,7 +173,20 @@ def aggregate(frame, timeframe):
 
 
 def closed_at(bars, timeframe, clock_ms, limit=6000):
-    minutes = int(timeframe[:-1]) * {"m": 1, "h": 60, "d": 1440}[timeframe[-1]]
-    cutoff = pd.Timestamp(clock_ms - minutes * 60000, unit="ms", tz="UTC")
-    end = bars.index.searchsorted(cutoff, side="right")
+    if "close_ms" in bars:
+        end = int(bars["close_ms"].to_numpy().searchsorted(clock_ms, side="right"))
+    else:
+        minutes = int(timeframe[:-1]) * {"m": 1, "h": 60, "d": 1440}[timeframe[-1]]
+        cutoff = pd.Timestamp(clock_ms - minutes * 60000, unit="ms", tz="UTC")
+        end = bars.index.searchsorted(cutoff, side="right")
     return bars.iloc[max(0, end-limit):end]
+
+
+def import_history(path, symbol):
+    """Recorded source metadata for successful imports; older rows may lack it."""
+    with connect(path) as db:
+        rows = db.execute(
+            "SELECT first_ts,last_ts,recorded_utc,provenance,result FROM replay_imports WHERE symbol=? ORDER BY id",
+            (symbol.upper(),)).fetchall()
+    return [dict(first_ms=a, last_ms=b, recorded_utc=t, source=json.loads(p), result=json.loads(r))
+            for a,b,t,p,r in rows]

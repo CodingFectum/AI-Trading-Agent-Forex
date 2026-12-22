@@ -103,6 +103,8 @@ class NewsConfig:
 @dataclass(frozen=True)
 class MT5Config:
     """Trading through a MetaTrader 5 demo account ([paper].broker = "mt5")."""
+    sessions: dict = field(default_factory=dict)  # optional broker calendars keyed by symbol
+    extended_closure_hours: float = 24.0  # minimum closure for weekend protections
     login: int = 0                     # if set, refuse to trade on any other account number
     magic: int = 461113                # tag on the agent's orders, to tell them from manual ones
     deviation_points: int = 30         # largest accepted slippage on a market order
@@ -116,6 +118,16 @@ class MT5Config:
     lookback_bars: int = 6000          # candles the agent's indicators are computed on
     no_entry_hours_before_weekend: float = 2.0    # no new position this close to the weekend close
     close_before_weekend_minutes: int = 30        # close open positions this long before it; 0 = keep them
+
+    def __post_init__(self):
+        import math
+        from trading_agent.data.sessions import calendar_from_config
+
+        if not math.isfinite(self.extended_closure_hours) or self.extended_closure_hours <= 0:
+            raise ValueError("extended_closure_hours must be finite and positive")
+        for spec in self.sessions.values():
+            calendar_from_config(spec)
+
 
 
 @dataclass(frozen=True)

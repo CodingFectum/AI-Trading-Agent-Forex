@@ -9,7 +9,7 @@ type Run = {id:string; status:string; speed?:number; snapshot:Partial<Snapshot>;
   ai_status?:{status:string; symbol?:string; attempt?:number; model?:string; elapsed_seconds?:number; error?:string}|null};
 type Dataset = {symbol:string; start:number; end:number; candles:number};
 type MarketAnalysis = {market_state:string; expected_direction:string; setup_conditions:string; entry_trigger:string; invalidation:string};
-type EventRow = {analysis?:MarketAnalysis|null; outlook?:string; seq:number; time?:number; entry_time?:number; exit_time?:number; symbol?:string; action?:string; reason?:string; pnl?:number; equity?:number; drawdown?:number; side?:string};
+type EventRow = {status?:string; failure_kind?:string; error?:string; attempt?:number; elapsed_seconds?:number; model?:string; analysis?:MarketAnalysis|null; outlook?:string; seq:number; time?:number; entry_time?:number; exit_time?:number; symbol?:string; action?:string; reason?:string; pnl?:number; equity?:number; drawdown?:number; side?:string};
 const money = (n?:number) => n == null ? '—' : n.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
 const date = (n?:number|null) => n == null ? '—' : new Date(n).toISOString().replace('T',' ').slice(0,16)+' UTC';
 async function api<T>(path:string, body?:unknown):Promise<T> {
@@ -51,18 +51,19 @@ function App() {
   const [tf,setTf]=useState('15m'),[mode,setMode]=useState('hybrid'),[model,setModel]=useState('qwen3:4b'),[speed,setSpeed]=useState(0);
   const [risk,setRisk]=useState('0.5'),[max,setMax]=useState('3'),[cash,setCash]=useState('10000');
   const [leverage,setLeverage]=useState('100'),[commission,setCommission]=useState('0');
+  const [sessions,setSessions]=useState<Record<string,unknown>>({});
   const [aiTimeout,setAiTimeout]=useState('30'),[aiRetries,setAiRetries]=useState('1');
   const [start,setStart]=useState(''),[end,setEnd]=useState(''),[run,setRun]=useState<Run|null>(null);
-  const [history,setHistory]=useState<{id:string;status:string}[]>([]),[equity,setEquity]=useState<EventRow[]>([]),[trades,setTrades]=useState<EventRow[]>([]),[decisions,setDecisions]=useState<EventRow[]>([]);
+  const [history,setHistory]=useState<{id:string;status:string}[]>([]),[equity,setEquity]=useState<EventRow[]>([]),[trades,setTrades]=useState<EventRow[]>([]),[decisions,setDecisions]=useState<EventRow[]>([]),[aiEvents,setAiEvents]=useState<EventRow[]>([]);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
-  const cursors=useRef<Record<string,number>>({equity:0,trade:0,decision:0});
+  const cursors=useRef<Record<string,number>>({equity:0,trade:0,decision:0,ai:0});
   const refresh=()=>api<{id:string;status:string}[]>('/api/runs').then(setHistory).catch(()=>{});
   useEffect(()=>{api<{datasets:Dataset[]}>('/api/datasets').then(r=>{setData(r.datasets);setSelected(r.datasets.map(d=>d.symbol));setPair(r.datasets[0]?.symbol||'')}).catch(e=>setError(e.message));refresh()},[]);
   const id=run?.id;
   useEffect(()=>{
     if(!id)return;
     let active=true;
-    cursors.current={equity:0,trade:0,decision:0};setEquity([]);setTrades([]);setDecisions([]);
+    cursors.current={equity:0,trade:0,decision:0,ai:0};setEquity([]);setTrades([]);setDecisions([]);setAiEvents([]);
     const collecting=new Set<string>();
     const collect=async(kind:string,set:React.Dispatch<React.SetStateAction<EventRow[]>>)=>{
       if(collecting.has(kind))return;
@@ -72,12 +73,12 @@ function App() {
           const rows=await api<EventRow[]>(`/api/runs/${id}/events?kind=${kind}&after=${cursors.current[kind]}&limit=1000`);
           if(!active||!rows.length)break;
           cursors.current[kind]=rows[rows.length-1].seq;
-          set(old=>kind==='decision'?[...old,...rows].slice(-500):[...old,...rows]);
+          set(old=>(kind==='decision'||kind==='ai')?[...old,...rows].slice(-500):[...old,...rows]);
           if(rows.length<1000)break;
         }
       } catch { /* next poll retries */ } finally {collecting.delete(kind)}
     };
-    const poll=()=>{void collect('equity',setEquity);void collect('trade',setTrades);void collect('decision',setDecisions)};
+    const poll=()=>{void collect('equity',setEquity);void collect('trade',setTrades);void collect('decision',setDecisions);void collect('ai',setAiEvents)};
     let ws:WebSocket|undefined;
     try {
       ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/runs/${id}`);
@@ -93,6 +94,7 @@ function App() {
       const r=await api<Run>('/api/runs',{symbols:selected,timeframe:tf,mode,model,speed,
         cash:Number(cash),risk:Number(risk)/100,max_positions:Number(max),leverage:Number(leverage),commission_per_lot:Number(commission),
         ai_timeout:Number(aiTimeout),ai_retries:Number(aiRetries),
+        sessions:Object.fromEntries(Object.entries(sessions).filter(([symbol])=>selected.includes(symbol))),
         start:start?Date.parse(start+'T00:00:00Z'):null,end:end?Date.parse(end+'T00:00:00Z')+86400000:null});
       setRun(r);setPair(selected[0]||'');refresh();
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
@@ -123,6 +125,15 @@ function App() {
         <label>Commission / lot / side USD<input type="number" min="0" step=".1" value={commission} onChange={e=>setCommission(e.target.value)}/></label>
         <label>Max positions<input type="number" min="1" max="5" value={max} onChange={e=>setMax(e.target.value)}/></label>
       </div>
+      <details><summary>Broker session configuration (optional JSON)</summary>
+        <input type="file" accept=".json,application/json" onChange={async e=>{
+          const file=e.target.files?.[0]; if(!file)return;
+          try {const parsed=JSON.parse(await file.text()); if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('Expected a symbol-to-calendar object');
+            setSessions(parsed);setError('');} catch(err){setError((err as Error).message)}
+        }}/>
+        <button className="secondary" onClick={()=>setSessions({})}>Clear</button>
+        <span className="muted">{Object.keys(sessions).length} configured</span>
+      </details>
       <div className="actions"><button disabled={!!live||busy||!selected.length} onClick={startRun}>Start replay</button><span className="muted">M1 data · UTC boundaries · next-minute fills</span></div>
     </section>
     {error&&<div className="error">{error}</div>}
@@ -135,6 +146,11 @@ function App() {
       </div>
       {run?.ai_status&&<p className="muted">Ollama · {run.ai_status.symbol} · {run.ai_status.status}
         {run.ai_status.error&&` (${run.ai_status.error}; fallback if retries exhausted)`}</p>}
+      {!!aiEvents.length&&<details><summary>Recent Ollama events</summary>
+        {aiEvents.slice(-20).reverse().map(e=><p className="muted" key={e.seq}>
+          {date(e.time)} · {e.symbol} · {e.status} {e.failure_kind||''} {e.error||''}
+          {e.elapsed_seconds!==undefined&&` · ${e.elapsed_seconds}s`}</p>)}
+      </details>}
       {run?.error&&<div className="error">{run.error}</div>}
       <div className="stats">{[['Equity',money(snap?.equity)],['Cash',money(snap?.cash)],['Drawdown',snap?.max_drawdown==null?'—':(snap.max_drawdown*100).toFixed(2)+'%'],['Closed trades',snap?.trades??'—'],['Margin',money(snap?.margin)],['Return',snap?.return_pct==null?'—':snap.return_pct.toFixed(2)+'%'],['Win rate',snap?.win_rate==null?'—':(snap.win_rate*100).toFixed(1)+'%'],['Profit factor',snap?.profit_factor?.toFixed(2)??'—']].map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</div>
     </section>

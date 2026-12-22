@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from trading_agent.data.mt5 import hours_to_weekend_close
+from trading_agent.data.sessions import calendar_from_config, hours_until_extended_close
 from trading_agent.journal import Position
 from trading_agent.trader import Decision, PaperTrader
 
@@ -45,11 +45,12 @@ class MarginTrader(PaperTrader):
                 events.append(f"ERROR {symbol}: {type(exc).__name__}: {exc}")
 
         # 2. One decision per symbol per newly closed candle, only while its market is open.
-        to_weekend = hours_to_weekend_close(now_ms / 1000)
         held = [s for s in self.journal.positions() if s not in self.symbols]
         for symbol in [*self.symbols, *held]:
             try:
                 is_open = self.broker.market_open(symbol)
+                if symbol in self.cfg.mt5.sessions:
+                    is_open = is_open and calendar_from_config(self.cfg.mt5.sessions[symbol]).is_open(now_ms)
                 was_open = self._open_state.get(symbol, True)     # an open market at start needs no notice
                 self._open_state[symbol] = is_open
                 if was_open != is_open:
@@ -58,6 +59,7 @@ class MarginTrader(PaperTrader):
                 if not is_open:
                     continue
                 position = self.journal.positions().get(symbol)
+                to_weekend = self._hours_until_close(symbol, now_ms)
                 minutes = self.cfg.mt5.close_before_weekend_minutes
                 if position is not None and minutes and 0 < to_weekend * 60 <= minutes:
                     traded |= self._close_for_weekend(position, now_ms, events)
@@ -106,6 +108,10 @@ class MarginTrader(PaperTrader):
         self.journal.record_fill(Fill(pos.symbol, "sell" if pos.qty > 0 else "buy", abs(pos.qty), price, 0.0), time_ms)
         self.journal.close_margin_position(pos, price, pnl, time_ms, reason)
 
+    def _hours_until_close(self, symbol, now_ms):
+        return hours_until_extended_close(symbol, now_ms, self.cfg.mt5.sessions,
+                                          self.cfg.mt5.extended_closure_hours)
+
     def _act(self, symbol: str, decision: Decision, position: Position | None, now_ms: int) -> tuple[str, str, bool]:
         reason = decision.reason
         if position is not None:
@@ -123,9 +129,11 @@ class MarginTrader(PaperTrader):
             self._record_close(position, price, pnl, now_ms, "signal")
             return "close", f"{reason}; closed {position.side} at {price:.6g} with P&L {pnl:+.2f}", True
         if decision.action in ("long", "short"):
-            to_weekend = hours_to_weekend_close(now_ms / 1000)
+            if symbol in self.cfg.mt5.sessions and not calendar_from_config(self.cfg.mt5.sessions[symbol]).is_open(now_ms):
+                return "hold", f"{reason}; configured broker session is closed", False
+            to_weekend = self._hours_until_close(symbol, now_ms)
             if to_weekend <= self.cfg.mt5.no_entry_hours_before_weekend:
-                return "hold", f"{reason}; no entry: the market closes for the weekend in {to_weekend:.1f} h", False
+                return "hold", f"{reason}; no entry: extended market closure in {to_weekend:.1f} h", False
             return self._open_margin(symbol, decision, now_ms)
         return "hold", reason, False
 

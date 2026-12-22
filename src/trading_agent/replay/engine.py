@@ -11,6 +11,7 @@ from trading_agent.config import RiskConfig
 from trading_agent.journal import Position
 from trading_agent.risk import RiskManager
 from .data import aggregate, closed_at, TIMEFRAMES
+from .sessions import aggregate_session, calendar_from_config, close_times, scheduled_minutes
 
 MINUTE = 60_000
 DURATION = {t: int(t[:-1]) * {"m": 1, "h": 60, "d": 1440}[t[-1]] * MINUTE for t in TIMEFRAMES}
@@ -63,6 +64,7 @@ class Settings:
     slippage: float = 0
     warmup: int = 60
     instruments: dict = field(default_factory=lambda: INSTRUMENTS.copy())
+    sessions: dict = field(default_factory=dict)
 
 
 class Rules:
@@ -107,8 +109,9 @@ class PreparedRules:
                 hc = h.close
                 hf, hs = hc.ewm(span=20, adjust=False).mean(), hc.ewm(span=50, adjust=False).mean()
                 # Match each base close to the last fully closed higher bar.
-                closes = h.index + pd.Timedelta(milliseconds=DURATION[higher_tf])
-                indexes = closes.searchsorted(f.index + pd.Timedelta(milliseconds=duration), side="right") - 1
+                import numpy as np
+                closes = close_times(h, higher_tf)
+                indexes = np.searchsorted(closes, close_times(f, timeframe), side="right") - 1
                 valid = indexes >= 19
                 hu = pd.Series(False, index=f.index)
                 hd = pd.Series(False, index=f.index)
@@ -147,7 +150,7 @@ class HistoricalLLM:
         self.retry_after = 0
         self.cooldown_ms = 4 * DURATION[timeframe]
 
-    def decide(self, symbol, df, position, gated=False):
+    def decide(self, symbol, df, position, gated=False, higher_frames=None):
         from trading_agent.trader import Decision
         if gated and position is None:
             setup = self.rules.decide(symbol, df, None)
@@ -156,7 +159,7 @@ class HistoricalLLM:
         # Pass only closed bars. Override the agent snapshot's higher-timeframe data
         # with complete UTC bins, excluding partial bins at the decision time.
         from .ollama import OllamaFailure
-        clock = int(df.index[-1].value // 1_000_000) + DURATION[self.agent.timeframe]
+        clock = int(close_times(df, self.agent.timeframe)[-1])
         self.client.context = dict(symbol=symbol, time=clock)
         if clock < self.retry_after:
             self.client.emit("ai", dict(**self.client.context, status="cooldown", model=self.client.model))
@@ -167,6 +170,13 @@ class HistoricalLLM:
             end = int(bars.index[-1].value // 1_000_000) + DURATION[self.agent.timeframe]
             base = DURATION[self.agent.timeframe]
             higher = {}
+            if higher_frames is not None:
+                from trading_agent.agent.snapshot import summarize_closed
+                for tf, h in higher_frames.items():
+                    if len(h):
+                        higher[tf] = summarize_closed(h, float(bars.close.iloc[-1]))
+                snap["higher_timeframes"] = higher
+                return snap, atr
             for tf in ("1h", "4h", "1d"):
                 if DURATION[tf] < base:
                     continue
@@ -197,9 +207,12 @@ class HistoricalLLM:
 class Engine:
     def __init__(self, settings, frames, start=None, end=None, decider=None, emit=None):
         self.s = settings
-        self.frames = frames
+        self.calendars = {s: calendar_from_config(c) for s,c in settings.sessions.items() if s in frames}
+        self.frames = {s: scheduled_minutes(f, self.calendars[s]) if s in self.calendars else f
+                       for s,f in frames.items()}
         self.start, self.end = start, end
-        self.bars = {s: {tf: aggregate(f, tf) for tf in TIMEFRAMES} for s, f in frames.items()}
+        self.bars = {s: {tf: (aggregate_session(frames[s], tf, self.calendars[s]) if s in self.calendars
+                              else aggregate(f, tf)) for tf in TIMEFRAMES} for s, f in self.frames.items()}
         self.decider = decider or (Rules() if settings.mode == "rules" else HistoricalLLM(settings.timeframe))
         self.prepared = PreparedRules(self.bars, settings.timeframe) if decider is None or isinstance(decider, HistoricalLLM) else None
         self.emit = emit or (lambda kind, payload: None)
@@ -331,10 +344,21 @@ class Engine:
                 for stamp, row in zip(frame.index, frame.itertuples(index=False, name=None)):
                     yield int(stamp.value//1_000_000), symbol, row
             streams.append(rows())
+        # Session daily closes need not coincide with an observed M1 close.
+        # Schedule decision markers on the UTC clock, including rollover across DST.
+        if self.calendars:
+            def markers(symbol):
+                for t in close_times(self.bars[symbol][self.s.timeframe], self.s.timeframe):
+                    if (self.start is None or t > self.start) and (self.end is None or t <= self.end):
+                        yield (int(t)-MINUTE, "\0"+symbol, ())
+            for symbol in sorted(self.bars):
+                streams.append(markers(symbol))
         merged = heapq.merge(*streams)
         import itertools
         for ts, group in itertools.groupby(merged, key=lambda x: x[0]):
-            batch = list(group)
+            items = list(group)
+            due = [s[1:] for _,s,_ in items if s.startswith("\0")]
+            batch = [(t,s,r) for t,s,r in items if not s.startswith("\0")]
             self.clock = ts
             day = ts // 86_400_000
             if day != self.day:
@@ -364,10 +388,14 @@ class Engine:
             close_time = ts + MINUTE
             decided = False
             duration = DURATION[self.s.timeframe]
-            if close_time % duration == 0:
-                for _, s, row in batch:
-                    bars = closed_at(self.bars[s][self.s.timeframe], self.s.timeframe, close_time)
-                    if len(bars) < self.s.warmup or int(bars.index[-1].value//1_000_000)+duration != close_time:
+            candidates = due if self.calendars else ([s for _,s,_ in batch] if close_time % duration == 0 else [])
+            if candidates:
+                for s in candidates:
+                    all_bars = self.bars[s][self.s.timeframe]
+                    bars = closed_at(all_bars, self.s.timeframe, close_time)
+                    last_close = (int(bars["close_ms"].iloc[-1]) if len(bars) and "close_ms" in bars
+                                  else int(bars.index[-1].value//1_000_000) + duration if len(bars) else None)
+                    if len(bars) < self.s.warmup or last_close != close_time:
                         continue
                     p = self.positions.get(s)
                     pos = self.position_view(p) if p else None
@@ -380,7 +408,11 @@ class Engine:
                             else:
                                 from .ollama import OllamaFailure
                                 try:
-                                    decision = self.decider.decide(s, bars, pos)
+                                    higher = None
+                                    if s in self.calendars:
+                                        higher = {tf: closed_at(self.bars[s][tf], tf, close_time)
+                                                  for tf in ("1h", "4h", "1d") if DURATION[tf] > duration}
+                                    decision = self.decider.decide(s, bars, pos, higher_frames=higher)
                                     if self.s.mode == "hybrid" and decision.action in ("long", "short") and decision.action != rule.action:
                                         from trading_agent.trader import Decision
                                         decision = Decision("hold", "AI direction disagrees with the eligible setup",

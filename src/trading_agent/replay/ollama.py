@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import math
+import socket
 import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -49,6 +51,13 @@ class OllamaStructuredClient:
                 payload = post_chat(self.url, body, self.timeout)
                 content = payload["message"]["content"]
                 verdict = self.schema.model_validate_json(content)
+                # The legacy schema accepts arbitrary floats. Reject unsafe values
+                # before any decision can reach the execution path.
+                for name, low, high in (("confidence", 0, 1), ("stop_atr_multiple", 1, 4),
+                                        ("take_profit_r", 1, 4)):
+                    value = getattr(verdict, name)
+                    if not math.isfinite(value) or not low <= value <= high:
+                        raise ValueError(f"Invalid {name}")
                 self.emit("ai", dict(**self.context, status="validated", attempt=attempt+1, model=self.model,
                     elapsed_seconds=round(time.monotonic()-started, 3), raw_response=content[:12000],
                     input_tokens=payload.get("prompt_eval_count"), output_tokens=payload.get("eval_count")))
@@ -56,7 +65,10 @@ class OllamaStructuredClient:
             except (URLError, OSError, ValueError, KeyError, TypeError) as exc:
                 # Avoid storing request bodies or headers in error logs.
                 last_error = type(exc).__name__
-                self.emit("ai", dict(**self.context, status="error", attempt=attempt+1, model=self.model,
+                cause = exc.reason if isinstance(exc, URLError) else exc
+                failure_kind = "timeout" if isinstance(cause, (TimeoutError, socket.timeout)) else "error"
+                self.emit("ai", dict(**self.context, status="error", failure_kind=failure_kind,
+                    attempt=attempt+1, model=self.model,
                     elapsed_seconds=round(time.monotonic()-started, 3), error=last_error))
                 if attempt < self.retries and not self.cancelled():
                     time.sleep(min(2 ** attempt, 4))

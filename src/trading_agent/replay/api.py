@@ -34,6 +34,7 @@ class RunRequest(BaseModel):
     model: str = "qwen3:4b"
     ai_timeout: int = Field(default=30, ge=5, le=120)
     ai_retries: int = Field(default=1, ge=0, le=2)
+    sessions: dict[str, dict] = Field(default_factory=dict)
     # Override broker-specific contract, spread and lot specifications.
     instruments: dict[str, Instrument] | None = None
 
@@ -68,10 +69,18 @@ def start_run(req: RunRequest):
         raise HTTPException(400, "Invalid speed or date range")
     if any(specs[s].quote == "JPY" and s != "USDJPY" for s in req.symbols) and "USDJPY" not in req.symbols:
         raise HTTPException(400, "JPY conversion requires USDJPY in the run")
+    from .sessions import calendar_from_config
+    if set(req.sessions) - set(req.symbols):
+        raise HTTPException(400, "Session configurations must refer to selected symbols")
+    try:
+        for spec in req.sessions.values():
+            calendar_from_config(spec)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(400, f"Invalid session calendar: {exc}")
     settings = Settings(symbols=req.symbols, timeframe=req.timeframe, mode=req.mode, cash=req.cash,
         leverage=req.leverage, risk=req.risk, max_positions=req.max_positions, daily_loss=req.daily_loss,
         max_exposure=req.max_exposure, commission_per_lot=req.commission_per_lot, slippage=req.slippage,
-        warmup=req.warmup, instruments=specs)
+        warmup=req.warmup, instruments=specs, sessions=req.sessions)
     return manager.start(settings, req.start, req.end, req.speed, req.model, req.ai_timeout, req.ai_retries)
 
 

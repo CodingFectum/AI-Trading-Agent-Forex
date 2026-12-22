@@ -131,8 +131,12 @@ def build_snapshot(
 def _higher_timeframe(df: pd.DataFrame, rule: str) -> dict:
     bars = df.resample(rule).agg({"open": "first", "high": "max", "low": "min", "close": "last"}).dropna()
     bars = bars.iloc[:-1] if len(bars) > 1 else bars      # the last bucket is usually still forming
+    return summarize_closed(bars, _last(df["close"]))
+
+
+def summarize_closed(bars: pd.DataFrame, price: float) -> dict:
+    """Summarize already-closed bars without resampling them."""
     close = bars["close"]
-    price = _last(df["close"])
     ema20, ema50, ema200 = (_last(ind.ema(close, n)) if len(close) >= n else float("nan") for n in (20, 50, 200))
     return {
         "closed_bars": len(bars),

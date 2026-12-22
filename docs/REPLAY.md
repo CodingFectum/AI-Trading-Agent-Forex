@@ -4,10 +4,9 @@ Replay runs the agent against an accelerated M1 clock using a simulated USD acco
 
 ## Windows setup
 
-From the repository root, on the feature branch:
+From the repository root on your working branch:
 
 ```powershell
-git switch feature/multi-pair-replay
 .\.venv312\Scripts\python.exe -m pip install -e ".[replay,ollama]"
 cd replay-ui
 npm install
@@ -24,7 +23,7 @@ Use one headerless M1 CSV per symbol or month. The supported format is `YYYYMMDD
 .\.venv312\Scripts\python.exe -m trading_agent.replay.cli import "C:\data\DAT_ASCII_EURUSD_M1_202609.csv" --symbol EURUSD --timezone UTC
 ```
 
-Repeat for XAUUSD, GBPUSD, USDJPY and AUDUSD, and for each month of the desired year. Imports upsert by symbol and timestamp. Duplicate timestamps within a file raise an error unless you explicitly choose `--duplicates first` or `--duplicates last`. Missing minutes are reported and never fabricated. The September EURUSD file alone covers only September and one pair. Gold data and broker-specific symbols may need a separate source.
+Repeat for XAUUSD, GBPUSD, USDJPY and AUDUSD, and for each month of the desired year. Imports upsert by symbol and timestamp. Duplicate timestamps within a file raise an error unless you explicitly choose `--duplicates first` or `--duplicates last`. Missing minutes are reported and never fabricated. New CLI imports record the source filename, SHA-256, timezone and import result. The audit command lists this history. Older imports may lack provenance. The September EURUSD file alone covers only September and one pair. Gold data and broker-specific symbols may need a separate source.
 
 The default database is `data/replay.sqlite`. Set `REPLAY_DB` before importing and serving to use another path. Data and run journals stay local and are ignored by Git.
 
@@ -51,7 +50,7 @@ For a single-server production build, run `npm run build` in `replay-ui`, then s
 
 - **Rules** uses an EMA20 pullback in the EMA50 direction, confirmed by the next higher available timeframe. Stops are 1.5 ATR and targets 3 ATR.
 - **Hybrid** asks the existing margin LLM only when the rule gate identifies an entry or reversal. **Ollama every candle** asks at every eligible decision candle. These modes can be considerably slower.
-- M1, M5, M15, M30, H1, H4 and D1 are available. Aggregation uses UTC boundaries and requires every constituent minute. Session breaks can therefore remove higher-timeframe bars, particularly D1. The first 60 decision bars are warmup by default. A run with no eligible candles fails with an explanation.
+- M1, M5, M15, M30, H1, H4 and D1 are available. By default aggregation uses UTC boundaries and requires every constituent minute. Optional broker calendars are described in [Broker sessions](BROKER_SESSIONS.md). Session breaks can therefore remove higher-timeframe bars, particularly D1. The first 60 decision bars are warmup by default. A run with no eligible candles fails with an explanation.
 - All symbols share one clock and portfolio. Decisions use only fully closed bars. Entries and signal exits fill at the next observed M1 open. Orders expire if that minute is missing. Stops and targets use M1 ranges. When both are touched in one minute, the stop is assumed first. Remaining positions close at the last observed quote at the end of a completed run.
 - CSV OHLC is treated as **bid**. Ask is bid plus the configured spread. Spread, slippage, commission, leverage and contract sizes are assumptions. The API accepts instrument overrides, `commission_per_lot` per side and `slippage` in price units. Default instrument specifications are illustrative and must be checked against the broker. USDJPY P&L is converted to USD using the contemporaneous rate.
 - Risk limits include per-trade risk, maximum positions, daily loss and portfolio exposure. The replay reuses the existing margin risk manager. Daily loss resets at UTC midnight. There is no historical news, financing, swap, order-book liquidity or tick-level execution simulation. LLM output can vary between runs even with temperature zero.
@@ -65,11 +64,12 @@ Check the demo connection first with `trader --config config.gold.toml mt5 check
 
 ## API
 
-`GET /api/datasets` lists available data and default instrument specifications. `POST /api/runs` creates a run. `GET /api/runs` lists saved runs. `GET /api/runs/{id}` returns a snapshot. `POST /api/runs/{id}/control` accepts `pause`, `resume`, `step`, `stop` or `speed` with a speed of 0, 1, 10, 100 or 1000. `GET /api/runs/{id}/events?kind=trade&after=0&limit=500` pages through trade, decision, execution or equity events. `/ws/runs/{id}` streams snapshots. Bind to localhost. The API has no authentication.
+`GET /api/datasets` lists available data and default instrument specifications. `POST /api/runs` creates a run. `GET /api/runs` lists saved runs. `GET /api/runs/{id}` returns a snapshot. `POST /api/runs/{id}/control` accepts `pause`, `resume`, `step`, `stop` or `speed` with a speed of 0, 1, 10, 100 or 1000. `GET /api/runs/{id}/events?kind=trade&after=0&limit=500` pages through trade, decision, execution, equity or ai events. `/ws/runs/{id}` streams snapshots. Bind to localhost. The API has no authentication.
 
 ## Tests
 
 ```powershell
+.\.venv312\Scripts\python.exe -m pip install -e ".[dev,replay]"
 .\.venv312\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
@@ -91,8 +91,7 @@ From the repository root, audit an imported symbol.
 ```
 
 Gap counts include weekends, holidays and session breaks. Complete-bar counts
-use UTC-aligned bins and require every minute. A session calendar is not yet
-applied. Conflicting database overlaps now fail by default. Review the conflict
+use UTC-aligned bins and require every minute. To apply a broker calendar, pass `--sessions` as described in [Broker sessions](BROKER_SESSIONS.md). Conflicting database overlaps now fail by default. Review the conflict
 before using `import --overlap first` or `--overlap last`. The existing
 `--duplicates` option controls duplicates within the CSV.
 
