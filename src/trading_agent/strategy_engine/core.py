@@ -134,13 +134,20 @@ class Strategy:
         ids = tuple(unique)
         pointers = tuple(EvidenceReference(f["id"], f["timeframe"], f["type"], f["timestamp"],
                                            f["updated_at"], f["lifecycle"]) for f in unique.values())
+        source = unique.get(anchor)
+        created = None
+        if source:
+            meta = source["metadata"]
+            created = (meta.get("swept_at") if self.id == "liquidity_sweep_reversal" else
+                       meta.get("position_since") if self.id == "premium_discount_reversal" else source["timestamp"])
         sid = stable_id(self.id, ctx.symbol, ctx.timeframe, direction.value, anchor, cfg.fingerprint) if anchor else None
         rr = None
         if entry is not None and stop is not None and targets and abs(entry-stop) > 0:
             rr = abs(targets[0].price-entry)/abs(entry-stop)
         return StrategyResult(self.id, self.name, ctx.symbol, ctx.timeframe, ctx.at, direction, status,
             sid, ids, tuple(met), tuple(missing), zone, entry, stop, tuple(targets), invalidation, rr,
-            explanation or "No eligible evidence", cfg.fingerprint, entry_trigger, pointers)
+            explanation or "No eligible evidence", cfg.fingerprint, entry_trigger, pointers,
+            source["id"] if source else None, created)
 
     def start(self, ctx, cfg):
         if not ctx.fresh_clock():

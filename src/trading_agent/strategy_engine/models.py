@@ -80,6 +80,8 @@ class StrategyResult:
     configuration_version: str
     entry_trigger: str | None = None
     evidence_refs: tuple[EvidenceReference, ...] = ()
+    setup_anchor_id: str | None = None
+    setup_created_at: int | None = None
 
     def __post_init__(self):
         if self.evidence_ids != tuple(r.id for r in self.evidence_refs):
