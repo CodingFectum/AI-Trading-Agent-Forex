@@ -1,0 +1,13 @@
+[data]
+exchange = "csv"
+db_path = "data/market-csv.sqlite"
+symbols = ["EURUSD"]
+timeframes = ["1m"]
+since = "2026-09-01"
+
+[backtest]
+initial_cash = 10000.0
+fee_rate = 0.0  # Placeholder: set actual commission before evaluating
+slippage = 0.0001  # Illustrative only; calibrate spread and slippage to your broker
+risk_per_trade = 0.01
+max_position_pct = 1.0

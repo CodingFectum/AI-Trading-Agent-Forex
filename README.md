@@ -315,3 +315,34 @@ or in the daily break; the log says when it pauses and resumes). It opens nothin
 MIT: see [LICENSE](LICENSE). Use at your own risk; this software trades demo accounts and gives no financial advice.
 
 Issues and pull requests are welcome.
+
+## Restored data modules and Forex CSV backtesting
+
+The `src/trading_agent/data/` package contains candle storage, closed-bar
+synchronization and a lazy MT5 adapter. Install on Windows with Python 3.11+
+and `python -m pip install -e ".[mt5]"`. The MT5 terminal must be installed
+and logged in to a demo account. Check the symbol in Market Watch and update
+`config.gold.toml` if your broker uses a different suffix. Run
+`trader --config config.gold.toml mt5 check` before requesting an analysis.
+The broker code checks for a demo account before sending orders. The MT5
+adapter has been tested with mocks only; verify it against your terminal.
+
+For a headerless `YYYYMMDD HHMMSS;open;high;low;close;volume` file:
+
+    python import_forex_csv.py "C:\\path\\DAT_ASCII_EURUSD_M1_202609.csv" --timezone UTC --duplicates last
+    trader --config config.csv.toml backtest --strategy ema_cross --symbol EURUSD --timeframe 1m
+
+Use UTC only if the provider confirms it. Duplicate timestamps in the
+September sample have conflicting prices. The importer requires an explicit
+duplicate policy and `last` retains the last row. Review the source first.
+The default creates a new `data/market-csv.sqlite` and refuses to overwrite it.
+Higher timeframes can be requested with `--timeframes 1m 5m 15m 30m 1h 4h 1d`.
+Only complete UTC-aligned bins are retained. Gaps and market closures can
+leave higher timeframes empty. CSV volume may be unavailable. Adjust the
+placeholder costs in `config.csv.toml` for your broker before evaluating results.
+
+CSV data is for historical backtests. The MT5 demo agent uses a current
+terminal feed. An LLM provider and credentials or a configured local model
+are required for AI decisions. No credentials or historical CSV are included.
+
+Run tests with `python -m unittest discover -s tests`.
