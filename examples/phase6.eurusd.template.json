@@ -1,0 +1,135 @@
+{
+  "name": "EURUSD research template",
+  "description": "Replace dataset ID and verify broker assumptions before running.",
+  "dataset_id": "REPLACE_WITH_REGISTERED_DATASET_ID",
+  "symbols": [
+    "EURUSD"
+  ],
+  "timeframes": [
+    "15m"
+  ],
+  "instruments": {
+    "EURUSD": {
+      "symbol": "EURUSD",
+      "base": "EUR",
+      "quote": "USD",
+      "contract_size": 100000,
+      "min_volume": 0.01,
+      "max_volume": 100,
+      "volume_step": 0.01,
+      "tick_size": 1e-05,
+      "pip_size": 0.0001,
+      "leverage": 100,
+      "spread": 0.00012,
+      "commission_per_lot": 3.5,
+      "account_currency": "USD",
+      "verified": false,
+      "source": "ILLUSTRATIVE ONLY \u2014 replace with broker specifications",
+      "long_swap_per_lot": 0,
+      "short_swap_per_lot": 0,
+      "session_calendar": "example_fx"
+    }
+  },
+  "calendars": {
+    "example_fx": {
+      "name": "Illustrative NY FX",
+      "timezone": "America/New_York",
+      "weekly": {
+        "mon": [
+          [
+            "00:00",
+            "24:00"
+          ]
+        ],
+        "tue": [
+          [
+            "00:00",
+            "24:00"
+          ]
+        ],
+        "wed": [
+          [
+            "00:00",
+            "24:00"
+          ]
+        ],
+        "thu": [
+          [
+            "00:00",
+            "24:00"
+          ]
+        ],
+        "fri": [
+          [
+            "00:00",
+            "17:00"
+          ]
+        ],
+        "sun": [
+          [
+            "17:00",
+            "24:00"
+          ]
+        ]
+      },
+      "rollover": "17:00",
+      "closed_dates": []
+    }
+  },
+  "candidates": [
+    {
+      "id": "breakout",
+      "strategies": {
+        "market_structure_breakout": {}
+      },
+      "execution": {
+        "slippage": 2e-05
+      }
+    },
+    {
+      "id": "fvg",
+      "strategies": {
+        "fvg_retracement": {}
+      },
+      "execution": {
+        "slippage": 2e-05
+      }
+    },
+    {
+      "id": "combined",
+      "strategies": {
+        "market_structure_breakout": {},
+        "fvg_retracement": {}
+      },
+      "execution": {
+        "slippage": 2e-05
+      }
+    }
+  ],
+  "windows": [
+    {
+      "train": [
+        1788307200000,
+        1790812800000
+      ],
+      "validation": [
+        1790899200000,
+        1792454400000
+      ],
+      "test": [
+        1792540800000,
+        1794268800000
+      ]
+    }
+  ],
+  "seed": 42,
+  "warmup_days": 90,
+  "min_validation_trades": 10,
+  "min_qualification_trades": 30,
+  "cost_multipliers": [
+    1,
+    1.5,
+    2
+  ],
+  "compare_candidates": true
+}

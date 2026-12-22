@@ -136,6 +136,10 @@ async def stream(ws: WebSocket, run_id: str):
         pass
 
 
+# Research routes share this application without changing legacy replay behavior.
+from trading_agent.research.api import router as research_router
+app.include_router(research_router)
+
 # Optional production build. During development Vite proxies /api and /ws.
 if os.path.isdir("replay-ui/dist"):
     app.mount("/", StaticFiles(directory="replay-ui/dist", html=True), name="replay-ui")
