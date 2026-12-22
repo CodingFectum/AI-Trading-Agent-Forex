@@ -27,8 +27,18 @@ DF = make_df()
 PROMPT_CFG = LLMConfig(structured_output="prompt", min_confidence=0.6)
 
 
+# Valid structured response for tests of action handling.
+ANALYSIS = {
+    "market_state": "Trend and momentum agree.",
+    "expected_direction": "Uncertain over the next few candles.",
+    "setup_conditions": "Require a confirmed setup.",
+    "entry_trigger": "A confirmed close through the level.",
+    "invalidation": "A close beyond the opposite level.",
+}
+
+
 def reply(**fields) -> str:
-    base = {"reasoning": "Trend and momentum agree.", "action": "hold", "confidence": 0.5, "stop_atr_multiple": 2.5}
+    base = {"analysis": ANALYSIS, "reasoning": "Trend and momentum agree.", "action": "hold", "confidence": 0.5, "stop_atr_multiple": 2.5}
     return json.dumps({**base, **fields})
 
 
@@ -119,7 +129,7 @@ def test_structured_mode_uses_the_configured_method():
     class Structured:
         def invoke(self, messages):
             calls["messages"] = messages
-            return TradeDecision(reasoning="ok", action="buy", confidence=0.9, stop_atr_multiple=3.0)
+            return TradeDecision(analysis=ANALYSIS, reasoning="ok", action="buy", confidence=0.9, stop_atr_multiple=3.0)
 
     class Model:
         def with_structured_output(self, schema, method):

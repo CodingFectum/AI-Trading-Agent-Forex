@@ -5,12 +5,19 @@ import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from .store import timeframe_ms
 
 
 class MT5Error(RuntimeError):
     pass
+
+
+def new_york_close_offset(timestamp):
+    """UTC offset of a synthetic New-York-close server clock (UTC+2/+3)."""
+    ny = datetime.fromtimestamp(timestamp, ZoneInfo("America/New_York"))
+    return 7 * 3600 + int(ny.utcoffset().total_seconds())
 
 
 def hours_to_weekend_close(timestamp):
@@ -23,8 +30,11 @@ def hours_to_weekend_close(timestamp):
 
 
 class MT5Terminal:
-    def __init__(self, api=None, clock=time.time):
-        self._api = api
+    def __init__(self, api=None, clock=time.time, *, mt5=None, env=None):
+        if api is not None and mt5 is not None:
+            raise ValueError("Specify only one MT5 API")
+        self._api = api if api is not None else mt5
+        self._env = os.environ if env is None else env
         self._clock = clock
         self._connected = False
         self._lock = threading.RLock()
@@ -44,16 +54,16 @@ class MT5Terminal:
             if self._connected:
                 return
             api = self.api
-            path = os.getenv("MT5_TERMINAL_PATH")
+            path = self._env.get("MT5_TERMINAL_PATH")
             kwargs = {}
-            login = os.getenv("MT5_LOGIN")
+            login = self._env.get("MT5_LOGIN")
             if login:
                 try:
                     kwargs["login"] = int(login)
                 except ValueError as exc:
                     raise MT5Error("MT5_LOGIN must be an integer") from exc
                 for key in ("password", "server"):
-                    value = os.getenv("MT5_" + key.upper())
+                    value = self._env.get("MT5_" + key.upper())
                     if value:
                         kwargs[key] = value
             ok = api.initialize(path, **kwargs) if path else api.initialize(**kwargs)
@@ -73,7 +83,10 @@ class MT5Terminal:
         return self.call("account_info")
 
     def symbol(self, symbol):
-        info = self.call("symbol_info", symbol)
+        try:
+            info = self.call("symbol_info", symbol)
+        except MT5Error as exc:
+            raise MT5Error(f"Unknown symbol {symbol}; check its broker name in Market Watch") from exc
         if not info.visible:
             if not self.call("symbol_select", symbol, True):
                 raise MT5Error(f"Could not select {symbol} in Market Watch")
@@ -90,7 +103,7 @@ class MT5Terminal:
     def utc_offset(self):
         # MT5's documented API uses UTC. Override only for a verified nonstandard feed.
         try:
-            hours = float(os.getenv("MT5_SERVER_UTC_OFFSET_HOURS", "0"))
+            hours = float(self._env.get("MT5_SERVER_UTC_OFFSET_HOURS", "0"))
             if not -14 <= hours <= 14:
                 raise ValueError
             return int(hours * 3600)
@@ -135,7 +148,7 @@ class MT5Exchange:
         count, unit = int(timeframe[:-1]), timeframe[-1]
         key = "TIMEFRAME_" + unit.upper() + str(count)
         if not hasattr(api, key):
-            raise ValueError(f"Unsupported MT5 timeframe: {timeframe}")
+            raise ValueError(f"MT5 timeframe not supported: {timeframe}")
         if limit < 1:
             raise ValueError("limit must be positive")
         offset = self.terminal.utc_offset()

@@ -1,5 +1,7 @@
 """MT5 account: data feed, demo-only broker, lot sizing, long/short loop. Uses a simulated terminal."""
 
+from test_agent import ANALYSIS
+
 import dataclasses
 import json
 from types import SimpleNamespace
@@ -93,6 +95,11 @@ class FakeMT5:
         rates["low"], rates["close"], rates["tick_volume"] = 3998, 4000, 100
         return rates
 
+    def copy_rates_range(self, symbol, timeframe, start, end):
+        count = max(1, int((self.now - start.timestamp() + OFFSET) / 900) + 2)
+        rates = self.copy_rates_from_pos(symbol, timeframe, 0, count)
+        return rates[(rates["time"] >= start.timestamp()) & (rates["time"] <= end.timestamp())]
+
     def order_calc_profit(self, order_type, symbol, lots, open_price, close_price):
         direction = 1 if order_type == self.ORDER_TYPE_BUY else -1
         return direction * (close_price - open_price) * 100 * lots / self.eurusd
@@ -161,7 +168,7 @@ def fake():
 
 @pytest.fixture
 def terminal(fake):
-    return MT5Terminal(mt5=fake, clock=lambda: fake.now, env={})
+    return MT5Terminal(mt5=fake, clock=lambda: fake.now, env={"MT5_SERVER_UTC_OFFSET_HOURS": "2"})
 
 
 @pytest.fixture
@@ -171,8 +178,13 @@ def env(tmp_path, fake, terminal):
                           decider="llm"),
         risk=RiskConfig(risk_per_trade=0.005, max_open_positions=2, max_daily_loss=0.02),
     )
+    # Explicit broker schedule for the simulated terminal, including DST.
+    weekly = {day: [["00:00", "24:00"]] for day in ("mon", "tue", "wed", "thu")}
+    weekly.update(fri=[["00:00", "17:00"]], sun=[["18:00", "24:00"]])
+    session = dict(name="fake", timezone="America/New_York", weekly=weekly)
     cfg = dataclasses.replace(
-        cfg, data=dataclasses.replace(cfg.data, exchange="mt5", db_path=str(tmp_path / "m.sqlite"), symbols=(GOLD,)))
+        cfg, mt5=dataclasses.replace(cfg.mt5, sessions={GOLD: session}),
+        data=dataclasses.replace(cfg.data, exchange="mt5", db_path=str(tmp_path / "m.sqlite"), symbols=(GOLD,)))
     store = CandleStore(cfg.data.db_path)
     store.upsert("mt5", GOLD, "15m", [[LAST_BAR - i * TF, 4000, 4002, 3998, 4000, 100] for i in range(60)])
     journal = Journal(cfg.paper.db_path)
@@ -385,7 +397,7 @@ DF = make_df()
 
 
 def agent(**fields) -> MarginLLMDecider:
-    base = {"reasoning": "Higher timeframes agree.", "action": "hold", "confidence": 0.8,
+    base = {"analysis": ANALYSIS, "reasoning": "Higher timeframes agree.", "action": "hold", "confidence": 0.8,
             "stop_atr_multiple": 2.0, "take_profit_r": 2.0}
     model = GenericFakeChatModel(messages=iter([AIMessage(content=json.dumps({**base, **fields}))]))
     return MarginLLMDecider(LLMConfig(structured_output="prompt", min_confidence=0.6), "15m", model=model)
@@ -448,11 +460,13 @@ def test_journal_keeps_broker_details_of_a_position(tmp_path):
 def test_hours_to_weekend_close():
     from trading_agent.data.mt5 import hours_to_weekend_close
 
-    assert hours_to_weekend_close(to_ms("2026-11-13 12:00") / 1000) == pytest.approx(10)     # Friday, closes 22:00 UTC
-    assert hours_to_weekend_close(to_ms("2026-11-14 10:00") / 1000) == 0                     # Saturday
-    assert hours_to_weekend_close(to_ms("2026-11-15 22:00") / 1000) == 0                     # Sunday before the open
-    assert hours_to_weekend_close(to_ms("2026-11-15 23:30") / 1000) == pytest.approx(118.5)  # reopened
-    assert hours_to_weekend_close(to_ms("2026-07-03 12:00") / 1000) == pytest.approx(9)      # summer: closes 21:00 UTC
+    # The unconfigured fallback uses the conservative fixed UTC cutoff.
+    assert hours_to_weekend_close(to_ms("2026-11-13 12:00") / 1000) == pytest.approx(8)
+    assert hours_to_weekend_close(to_ms("2026-11-14 10:00") / 1000) == 0
+    assert hours_to_weekend_close(to_ms("2026-11-15 22:00") / 1000) == 0
+    assert hours_to_weekend_close(to_ms("2026-11-15 23:30") / 1000) == pytest.approx(116.5)
+    assert hours_to_weekend_close(to_ms("2026-07-03 12:00") / 1000) == pytest.approx(8)
+
 
 
 def at(trader, fake, when: str) -> int:
@@ -468,7 +482,7 @@ def test_no_entry_shortly_before_the_weekend(env):
     decider.next = long()
     assert trader.tick(at(trader, fake, "2026-11-13 20:30")) == [] and fake.requests == []
     decision = journal.decisions_frame().iloc[-1]
-    assert decision["action"] == "hold" and "closes for the weekend in 1.5 h" in decision["reason"]
+    assert decision["action"] == "hold" and "no entry: extended market closure in 1.5 h" in decision["reason"]
 
 
 def test_open_position_is_closed_before_the_weekend(env):
@@ -497,7 +511,7 @@ def test_agent_is_not_asked_while_the_market_is_closed(env):
 
 def test_release_blackout_blocks_an_entry():
     release = {"in_hours": 0.2, "currency": "USD", "impact": "high", "event": "CPI m/m", "forecast": "", "previous": ""}
-    base = {"reasoning": "Trend up.", "action": "long", "confidence": 0.9, "stop_atr_multiple": 2.0, "take_profit_r": 2.0}
+    base = {"analysis": ANALYSIS, "reasoning": "Trend up.", "action": "long", "confidence": 0.9, "stop_atr_multiple": 2.0, "take_profit_r": 2.0}
 
     def decide(blackout, events):
         model = GenericFakeChatModel(messages=iter([AIMessage(content=json.dumps(base))]))

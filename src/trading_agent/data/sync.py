@@ -11,7 +11,8 @@ def sync_candles(store, exchange_id, symbol, timeframe, since, exchange, now_ms=
     step = timeframe_ms(timeframe)
     now = int(time.time() * 1000) if now_ms is None else int(now_ms)
     last = store.last_ts(exchange_id, symbol, timeframe)
-    if last is None:
+    refresh = exchange_id == "yahoo"
+    if last is None or refresh:
         start = pd.Timestamp(since)
         start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
         cursor = int(start.value // 1_000_000)
@@ -31,7 +32,10 @@ def sync_candles(store, exchange_id, symbol, timeframe, since, exchange, now_ms=
         if not np.isfinite(numeric.to_numpy(dtype=float)).all() or (numeric.volume < 0).any() or not (numeric.high >= numeric[["open", "low", "close"]].max(axis=1)).all() or not (numeric.low <= numeric[["open", "high", "close"]].min(axis=1)).all():
             raise ValueError(f"Invalid OHLCV from {exchange_id} for {symbol}")
         numeric.index = pd.to_datetime(frame.ts.to_numpy(), unit="ms", utc=True)
-        added += store.save(exchange_id, symbol, timeframe, numeric)
+        store.save(exchange_id, symbol, timeframe, numeric)
+        # Adjusted stock history can change after splits or dividends.
+        # Count only newly inserted candles when refreshing existing history.
+        added += len(numeric) if last is None else int((frame.ts > last).sum())
         next_cursor = int(frame.ts.max()) + step
         if next_cursor <= cursor:
             raise RuntimeError("Candle feed did not advance")

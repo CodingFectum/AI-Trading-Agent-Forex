@@ -23,6 +23,13 @@ def _bound_ms(value):
     return stamp.value // 1_000_000
 
 
+def to_ms(value):
+    """Convert a datetime-like value to UTC milliseconds (naive values are UTC)."""
+    if isinstance(value, (int, float)):
+        return int(value)
+    return int(_bound_ms(value))
+
+
 class CandleStore:
     def __init__(self, path):
         if str(path) != ":memory:":
@@ -46,15 +53,24 @@ class CandleStore:
             self.db.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?,?)", rows)
         return len(frame)
 
+    def upsert(self, exchange, symbol, timeframe, rows):
+        """Accept the legacy OHLCV row format [timestamp_ms, open, high, low, close, volume]."""
+        timeframe_ms(timeframe)
+        rows = list(rows)
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?,?)",
+                ((exchange, symbol, timeframe, int(r[0]), *map(float, r[1:6])) for r in rows))
+        return len(rows)
+
     def load(self, exchange, symbol, timeframe, start=None, end=None):
         query = "SELECT ts,open,high,low,close,volume FROM candles WHERE exchange=? AND symbol=? AND timeframe=?"
         args = [exchange, symbol, timeframe]
         if start is not None:
             query += " AND ts>=?"
-            args.append(int(_bound_ms(start)))
+            args.append(to_ms(start))
         if end is not None:
             query += " AND ts<?"
-            args.append(int(_bound_ms(end)))
+            args.append(to_ms(end))
         frame = pd.read_sql_query(query + " ORDER BY ts", self.db, params=args)
         frame.index = pd.to_datetime(frame.pop("ts"), unit="ms", utc=True)
         frame.index.name = "timestamp"
