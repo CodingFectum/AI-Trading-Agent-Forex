@@ -140,6 +140,51 @@ async def stream(ws: WebSocket, run_id: str):
 from trading_agent.research.api import router as research_router
 app.include_router(research_router)
 
+from trading_agent.terminal.api import router as terminal_router
+app.include_router(terminal_router)
+
+# Route-based terminal pages share the production SPA entry point.
+@app.get("/replay", include_in_schema=False)
+@app.get("/terminal/{page:path}", include_in_schema=False)
+def terminal_page(page: str = ""):
+    from fastapi.responses import FileResponse
+    entry = "replay-ui/dist/index.html"
+    if not os.path.isfile(entry):
+        raise HTTPException(404,"Build the terminal or use the Vite dev server")
+    return FileResponse(entry)
+
+@app.websocket("/ws/terminal/jobs/{ident}")
+async def terminal_job_stream(ws: WebSocket, ident: str):
+    """Stream persisted job status only. Reconnects receive a fresh full snapshot."""
+    from trading_agent.terminal.service import experiment_status
+    import sqlite3
+    await ws.accept()
+    previous = None
+    sequence = 0
+    try:
+        while True:
+            try:
+                status = await asyncio.to_thread(experiment_status, ident)
+            except KeyError:
+                await ws.close(code=1008)
+                return
+            except (OSError, sqlite3.Error):
+                await ws.close(code=1011)
+                return
+            if status != previous:
+                sequence += 1
+                await ws.send_json({"sequence":sequence,"job":status})
+                previous = status
+            if status["status"] in ("COMPLETED","FAILED","CANCELLED"):
+                await ws.close()
+                return
+            await asyncio.sleep(1)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+
+
 # Optional production build. During development Vite proxies /api and /ws.
 if os.path.isdir("replay-ui/dist"):
     app.mount("/", StaticFiles(directory="replay-ui/dist", html=True), name="replay-ui")
+
+
