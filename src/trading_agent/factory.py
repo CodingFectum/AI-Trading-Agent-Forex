@@ -12,6 +12,11 @@ from trading_agent.trader import PaperTrader, StrategyDecider
 
 
 def build_decider(cfg: Config, force_llm: bool = False):
+    if not force_llm and cfg.paper.broker == "mt5" and cfg.paper.decider in ("replay_rules", "replay_hybrid"):
+        from trading_agent.replay.paper import ReplayPaperDecider
+
+        llm = build_decider(cfg, force_llm=True) if cfg.paper.decider == "replay_hybrid" else None
+        return ReplayPaperDecider(cfg.paper.timeframe, llm)
     if force_llm or cfg.paper.decider == "llm":
         from trading_agent.agent import LLMDecider  # imported lazily: LangChain is slow to load
 

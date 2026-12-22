@@ -10,3 +10,6 @@ __pycache__/
 *.bak
 *.tmp
 .claude/
+
+/replay-ui/node_modules/
+/replay-ui/dist/
