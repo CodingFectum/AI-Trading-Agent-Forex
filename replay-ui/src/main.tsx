@@ -7,7 +7,8 @@ type Position = {symbol:string; side:string; lots:number; entry:number; stop:num
 type Snapshot = {clock:number|null; equity:number; cash:number; margin:number; max_drawdown:number; trades:number; wins:number; return_pct:number; win_rate:number|null; profit_factor:number|null; positions:Position[]; charts:Record<string,Candle[]>; error?:string};
 type Run = {id:string; status:string; speed?:number; snapshot:Partial<Snapshot>; error?:string};
 type Dataset = {symbol:string; start:number; end:number; candles:number};
-type EventRow = {seq:number; time?:number; entry_time?:number; exit_time?:number; symbol?:string; action?:string; reason?:string; pnl?:number; equity?:number; drawdown?:number; side?:string};
+type MarketAnalysis = {market_state:string; expected_direction:string; setup_conditions:string; entry_trigger:string; invalidation:string};
+type EventRow = {analysis?:MarketAnalysis|null; outlook?:string; seq:number; time?:number; entry_time?:number; exit_time?:number; symbol?:string; action?:string; reason?:string; pnl?:number; equity?:number; drawdown?:number; side?:string};
 const money = (n?:number) => n == null ? '—' : n.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
 const date = (n?:number|null) => n == null ? '—' : new Date(n).toISOString().replace('T',' ').slice(0,16)+' UTC';
 async function api<T>(path:string, body?:unknown):Promise<T> {
@@ -33,6 +34,16 @@ function Equity({rows}:{rows:EventRow[]}) {
   if(sampled[sampled.length-1]!==vals[vals.length-1])sampled.push(vals[vals.length-1]);
   const points=sampled.map((v,i)=>`${i/Math.max(1,sampled.length-1)*800},${130-(v-lo)/d*115}`).join(' ');
   return <svg viewBox="0 0 800 140" role="img" aria-label="Portfolio equity"><polyline points={points} fill="none" stroke="#57a7ff" strokeWidth="2" vectorEffect="non-scaling-stroke"/></svg>;
+}
+function AnalysisDetails({analysis}:{analysis?:MarketAnalysis|null}) {
+  if (!analysis) return null;
+  const fields: [keyof MarketAnalysis,string][] = [
+    ['market_state','Market state'], ['expected_direction','Expected direction'],
+    ['setup_conditions','Setup conditions'], ['entry_trigger','Entry trigger'], ['invalidation','Invalidation']
+  ];
+  return <details className="analysis"><summary>AI market analysis</summary>
+    <dl>{fields.map(([key,label])=><React.Fragment key={key}><dt>{label}</dt><dd>{analysis[key]}</dd></React.Fragment>)}</dl>
+  </details>;
 }
 function App() {
   const [data,setData]=useState<Dataset[]>([]), [selected,setSelected]=useState<string[]>([]), [pair,setPair]=useState('');
@@ -124,7 +135,7 @@ function App() {
     <section className="panel"><h2>Portfolio equity</h2><Equity rows={equity}/></section>
     <section className="panel"><h2>Open positions</h2><div className="table"><table><thead><tr>{['Symbol','Side','Lots','Entry','Stop','Target'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{(snap?.positions||[]).map(p=><tr key={p.symbol}><td>{p.symbol}</td><td>{p.side}</td><td>{p.lots}</td><td>{p.entry.toFixed(5)}</td><td>{p.stop.toFixed(5)}</td><td>{p.target.toFixed(5)}</td></tr>)}</tbody></table>{!snap?.positions?.length&&<div className="empty">No open positions</div>}</div></section>
     <section className="panel"><h2>Trade journal</h2><div className="table"><table><thead><tr>{['Exit time','Symbol','Side','P&L','Reason'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{trades.slice(-100).reverse().map(r=><tr key={r.seq}><td>{date(r.exit_time)}</td><td>{r.symbol}</td><td>{r.side}</td><td>{money(r.pnl)}</td><td>{r.reason}</td></tr>)}</tbody></table></div></section>
-    <section className="panel"><h2>Recent decisions</h2><div className="table"><table><thead><tr>{['Time','Symbol','Action','Reason'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{decisions.slice(-50).reverse().map(r=><tr key={r.seq}><td>{date(r.time)}</td><td>{r.symbol}</td><td>{r.action}</td><td>{r.reason}</td></tr>)}</tbody></table></div></section>
+    <section className="panel"><h2>Recent decisions</h2><div className="table"><table><thead><tr>{['Time','Symbol','Action','Reason'].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{decisions.slice(-50).reverse().map(r=><tr key={r.seq}><td>{date(r.time)}</td><td>{r.symbol}</td><td>{r.action}</td><td>{r.reason}<AnalysisDetails analysis={r.analysis}/></td></tr>)}</tbody></table></div></section>
     <section className="panel"><div className="bar"><h2>Saved runs</h2><button className="secondary" onClick={refresh}>Refresh</button></div><div className="history">{history.map(r=><button className="secondary" key={r.id} disabled={!!live&&id!==r.id} onClick={()=>open(r.id)}>{r.id.slice(0,8)} · {r.status}</button>)}</div></section>
   </main>;
 }

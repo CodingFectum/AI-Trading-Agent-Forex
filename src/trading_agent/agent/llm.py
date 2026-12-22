@@ -18,9 +18,29 @@ from trading_agent.trader import Decision
 MIN_STOP_ATR, MAX_STOP_ATR = 1.0, 5.0
 
 
+class MarketAnalysis(BaseModel):
+    """Evidence-based assessment for this closed candle, including HOLD decisions."""
+
+    market_state: str = Field(description="What the market is doing now, citing observed trend, range or momentum.")
+    expected_direction: str = Field(description="Likely direction and horizon, with uncertainty or unclear if evidence is mixed.")
+    setup_conditions: str = Field(description="Conditions that must be present before considering a trade; say what is missing.")
+    entry_trigger: str = Field(description="Specific observable entry trigger, with a price or indicator level if supported. State if not triggered.")
+    invalidation: str = Field(description="Observable condition that invalidates the idea, with a level if supported. State if no valid idea exists.")
+
+
+ANALYSIS_INSTRUCTIONS = """
+For every decision, including HOLD, populate the five fields in analysis. Use only the supplied
+snapshot. Describe the current market, likely direction and horizon, required setup, exact
+observable entry trigger, and the condition that invalidates the idea. Use concrete levels
+only when supported by the data. If a setup or trigger is absent, say so and describe what
+would need to change. Avoid certainty about future prices.
+"""
+
+
 class TradeDecision(BaseModel):
     """The agent's decision for one symbol on one closed candle."""
 
+    analysis: MarketAnalysis = Field(description="Five explicit market and trade-setup assessments.")
     reasoning: str = Field(description="2-4 sentences: the evidence for and against, and why this action wins")
     action: Literal["buy", "sell", "hold"] = Field(
         description="buy = open a long (only when flat); sell = close the open long; hold = do nothing"
@@ -107,7 +127,9 @@ JSON_INSTRUCTIONS = """
 
 Respond with a single JSON object and nothing else, with exactly these keys:
 {"reasoning": "<2-4 sentences>", "action": "buy" | "sell" | "hold", "confidence": <0.0-1.0>, \
-"stop_atr_multiple": <1.0-5.0>, "news_summary": "<2-4 sentences>", "outlook": "up" | "down" | "unclear"}"""
+"stop_atr_multiple": <1.0-5.0>, "news_summary": "<2-4 sentences>", "outlook": "up" | "down" | "unclear",
+"analysis": {"market_state": "<text>", "expected_direction": "<text>", "setup_conditions": "<text>",
+"entry_trigger": "<text>", "invalidation": "<text>"}}"""
 
 
 def build_chat_model(cfg: LLMConfig):
@@ -165,7 +187,9 @@ class LLMDecider:
             self._structured = True
 
     def ask(self, snapshot: dict):
-        system = self.system_prompt if self._structured else self.system_prompt + self.json_instructions
+        system = self.system_prompt + ANALYSIS_INSTRUCTIONS
+        if not self._structured:
+            system += self.json_instructions
         messages = [
             ("system", system),
             ("human", "Market snapshot:\n" + json.dumps(snapshot, indent=1)),
@@ -193,7 +217,8 @@ class LLMDecider:
         snapshot, atr = self.snapshot(symbol, df, position)
         verdict = self.ask(snapshot)
         decision = self._to_decision(verdict, snapshot, atr, position)
-        return dataclasses.replace(decision, news=verdict.news_summary.strip(), outlook=verdict.outlook)
+        return dataclasses.replace(decision, news=verdict.news_summary.strip(), outlook=verdict.outlook,
+                                   analysis=verdict.analysis.model_dump())
 
     def _to_decision(self, verdict, snapshot: dict, atr: float, position: Position | None) -> Decision:
         """Apply the system's rules (confidence threshold, blackouts, stop limits) to the model's answer."""

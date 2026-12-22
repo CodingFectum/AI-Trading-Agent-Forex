@@ -30,6 +30,7 @@ class Decision:
     take_profit_distance: float | None = None   # leveraged accounts only
     news: str = ""                              # the LLM agent's news briefing for the owner
     outlook: str = ""                           # its price view: "up", "down" or "unclear"
+    analysis: dict[str, str] | None = None       # structured market assessment from the AI
 
 
 class Decider(Protocol):
@@ -153,6 +154,8 @@ class PaperTrader:
         action, reason, traded = self._act(symbol, decision, position, now_ms)
 
         recorded = reason + (f" | News: {decision.news} Outlook: {decision.outlook}." if decision.news else "")
+        if decision.analysis:
+            recorded += " | Market analysis: " + json.dumps(decision.analysis, ensure_ascii=False)
         self.journal.record_decision(now_ms, symbol, self.timeframe, last_ts, self.decider.name, action, recorded)
         self.journal.set(f"last_bar:{symbol}:{self.timeframe}", last_ts)
         if action != "hold":

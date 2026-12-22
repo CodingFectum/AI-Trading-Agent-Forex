@@ -72,3 +72,12 @@ Check the demo connection first with `trader --config config.gold.toml mt5 check
 ```powershell
 .\.venv312\Scripts\python.exe -m unittest discover -s tests -v
 ```
+
+## AI market analysis
+
+New AI decisions include market state, expected direction and horizon, setup conditions,
+entry trigger and invalidation. Expand **AI market analysis** in Recent decisions to
+view them. The same fields are recorded in the demo decision journal when the AI is
+called. Hybrid skips the AI when the rule gate returns HOLD, so those rows have no
+AI analysis. Use Ollama every candle to request an assessment at every eligible
+decision close. Existing replay journals are unchanged.

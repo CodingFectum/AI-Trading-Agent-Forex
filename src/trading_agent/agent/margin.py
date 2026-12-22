@@ -8,7 +8,7 @@ from typing import Literal
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from trading_agent.agent.llm import LLMDecider
+from trading_agent.agent.llm import LLMDecider, MarketAnalysis
 from trading_agent.agent.snapshot import build_intraday_snapshot
 from trading_agent.config import LLMConfig, MT5Config
 from trading_agent.journal import Position
@@ -18,6 +18,7 @@ from trading_agent.trader import Decision
 class MarginDecision(BaseModel):
     """The agent's decision for one symbol on one closed candle."""
 
+    analysis: MarketAnalysis = Field(description="Five explicit market and trade-setup assessments.")
     reasoning: str = Field(description="2-4 sentences: the evidence for and against, and why this action wins")
     action: Literal["long", "short", "close", "hold"] = Field(
         description="long / short = open a position (only when flat); close = close the open position; hold = do nothing"
@@ -117,7 +118,9 @@ JSON_INSTRUCTIONS = """
 Respond with a single JSON object and nothing else, with exactly these keys:
 {"reasoning": "<2-4 sentences>", "action": "long" | "short" | "close" | "hold", "confidence": <0.0-1.0>, \
 "stop_atr_multiple": <1.0-4.0>, "take_profit_r": <1.0-4.0>, "news_summary": "<2-4 sentences>", \
-"outlook": "up" | "down" | "unclear"}"""
+"outlook": "up" | "down" | "unclear",
+"analysis": {"market_state": "<text>", "expected_direction": "<text>", "setup_conditions": "<text>",
+"entry_trigger": "<text>", "invalidation": "<text>"}}"""
 
 
 class MarginLLMDecider(LLMDecider):

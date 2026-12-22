@@ -368,7 +368,8 @@ class Engine:
                         decision = self.decider.decide(s, bars, pos)
                     self.decision_count += 1
                     self.emit("decision", dict(time=close_time, symbol=s, action=decision.action,
-                                               reason=decision.reason))
+                                               reason=decision.reason, analysis=decision.analysis,
+                                               outlook=decision.outlook))
                     if decision.action in ("long","short","close"):
                         self.pending[s] = (decision, close_time)
                     decided = True
