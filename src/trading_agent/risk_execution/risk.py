@@ -11,7 +11,7 @@ class RiskManager:
 
     def loss_per_lot(self, proposal, entry, at):
         p,s = proposal,self.p.specs[proposal.symbol]
-        stop_fill = round_price(p.stop-p.side.sign*self.p.execution.slippage,s.tick_size,p.side.sign < 0)
+        stop_fill = round_price(p.stop-p.side.sign*self.p.execution.for_tick(s.tick_size),s.tick_size,p.side.sign < 0)
         if stop_fill <= 0 or p.side.sign*(entry-stop_fill) <= 0:
             raise ValueError("INVALID_STOP")
         return abs(self.p.quote_money(p.symbol,-abs(entry-stop_fill)*s.contract_size,at,stop_fill))+2*s.commission_per_lot
@@ -60,7 +60,7 @@ class RiskManager:
                     s = p.specs[q.symbol]
                     mark = p.exit_quote(q.symbol,q.side) if opened else e
                     # Remaining risk is measured from current equity for open positions.
-                    stop_fill = round_price(stop-q.side.sign*p.execution.slippage,s.tick_size,q.side.sign < 0)
+                    stop_fill = round_price(stop-q.side.sign*p.execution.for_tick(s.tick_size),s.tick_size,q.side.sign < 0)
                     loss_quote = max(0.,q.side.sign*(mark-stop_fill))*s.contract_size*v
                     risk += abs(p.quote_money(q.symbol,-loss_quote,at,stop_fill))+v*s.commission_per_lot*(1 if opened else 2)
                     n = p.notional(q.symbol,mark,v,at)

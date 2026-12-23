@@ -114,7 +114,8 @@ def research_list():
         rows=db.execute("SELECT id,created,status,progress,error,spec FROM research_experiments ORDER BY created DESC LIMIT 200")
         return [{"id":r["id"],"created":r["created"],"status":r["status"],"progress":r["progress"],
                  "error":r["error"],"name":json.loads(r["spec"]).get("name",""),
-                 "dataset_id":json.loads(r["spec"]).get("dataset_id")} for r in rows]
+                 "dataset_id":json.loads(r["spec"]).get("dataset_id"),
+                 "preset":next((c.get("preset") for c in json.loads(r["spec"]).get("candidates",[]) if c.get("preset")),None)} for r in rows]
 
 
 def experiment_view(ident, window=0, offset=0):

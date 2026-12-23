@@ -1,5 +1,6 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import LegacyReplay from './LegacyReplay';
+import {SimpleResearch} from './SimpleResearch';
 import {HistoricalRecords,TracePanel,type TraceSeed} from './records-ui';
 import {request,post,useResource,useJobUpdates} from './client';
 import {CandleChart,Inspector,LineChart,Metrics,Notice,Panel,Status,Table,featureGroup} from './components';
@@ -9,7 +10,7 @@ const pages=[
  ['overview','Overview','◫'],['market','Market Explorer','⌁'],['intelligence','Market Intelligence','◇'],
  ['strategies','Strategy Monitor','▤'],['signals','Signal Center','◎'],['execution','Trade & Execution','⇄'],
  ['portfolio','Portfolio & Risk','▥'],['research','Research Lab','⚗'],['compare','Experiment Comparison','▦'],
- ['ai','AI Research Assistant','✧'],['timeline','Event Timeline','◷'],['health','System Health','⌘'],['settings','Settings','⚙']
+ ['ai','AI Research Assistant','✧'],['advanced','Advanced Research','⚙'],['timeline','Event Timeline','◷'],['health','System Health','⌘'],['settings','Settings','⚙']
 ] as const;
 const pageFromPath=()=>location.pathname==='/replay'?'replay':location.pathname.split('/')[2]||'overview';
 const groups=['Structure','Liquidity','FVG','Zones','Regime'] as const;
@@ -453,7 +454,8 @@ function Terminal(){
    <div className="toolbar"><button className="subtle" disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-100))}>Previous</button>
     <span>{offset} / {w.timeline_count}</span><button className="subtle" disabled={offset+100>=w.timeline_count} onClick={()=>setOffset(offset+100)}>Next</button></div></Panel>}
   {!w&&<Notice>Select an experiment with a completed report to inspect records.</Notice>}</>;break;
- case 'research': case 'compare': case 'ai':
+ case 'research': body=<SimpleResearch/>;break;
+ case 'advanced': case 'compare': case 'ai':
   body=<><ResourceState loading={experiments.loading} error={experiments.error}>
    {jobActive&&<Notice>Job updates · {jobConnection}</Notice>}
    <ResearchPanel mode={page as 'research'|'compare'|'ai'} experiments={experiments.data||[]} id={exp} setId={v=>{setExp(v);setOffset(0)}}

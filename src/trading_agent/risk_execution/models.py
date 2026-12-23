@@ -92,12 +92,17 @@ class ExecutionConfig:
     slippage: float = 0.  # adverse price units on market/stop fills
     max_fill_volume: float | None = None  # per order per bar, IOC remainder
     ambiguity: str = "stop_first"
+    slippage_ticks: float = 0.  # additional per-instrument tick units
 
     def __post_init__(self):
-        if not math.isfinite(self.slippage) or self.slippage < 0 or self.ambiguity != "stop_first":
+        if any(not math.isfinite(x) or x < 0 for x in (self.slippage, self.slippage_ticks)) or self.ambiguity != "stop_first":
             raise ValueError("Only conservative stop-first execution is supported")
         if self.max_fill_volume is not None and (not math.isfinite(self.max_fill_volume) or self.max_fill_volume <= 0):
             raise ValueError("Invalid fill cap")
+
+
+    def for_tick(self, tick_size):
+        return self.slippage + self.slippage_ticks * tick_size
 
 
 @dataclass(frozen=True)

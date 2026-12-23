@@ -190,6 +190,8 @@ def execute(store, spec, *, cancelled=lambda:False, progress=lambda x:None, peri
                 instrument["commission_per_lot"]*=mult
             c=deepcopy(chosen)
             c.setdefault("execution",{})["slippage"]=c.get("execution",{}).get("slippage",0)*mult
+            if c["execution"].get("slippage_ticks") is not None:
+                c["execution"]["slippage_ticks"]*=mult
             stressed_result=run(c,w.test,stressed)
             stress[str(mult)]=stressed_result["metrics"]
             stress_traces[str(mult)]={k:stressed_result.get(k) for k in ("trades","simulation","diagnostics")}

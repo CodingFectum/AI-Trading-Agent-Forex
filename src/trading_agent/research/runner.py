@@ -33,6 +33,7 @@ class RecordingIntelligence(MarketIntelligence):
 
 def validate_candidate(c):
     if not c.get("strategies"): raise ValueError("Select explicit strategies")
+    if c.get("preset") not in (None,"bos_h4_m15_m5_v1"): raise ValueError("Unknown research preset")
     StrategyRegistry(c["strategies"])
     SignalConfig.from_mapping(c.get("signal", {}))
     RiskConfig(**c.get("risk", {}))
@@ -45,6 +46,9 @@ def validate_candidate(c):
 def run_period(body, spec, candidate, period, *, cancelled=lambda:False):
     """Warm up from earlier observed data. Only the requested period can submit orders."""
     validate_candidate(candidate)
+    if candidate.get("preset") == "bos_h4_m15_m5_v1":
+        from .bos_preset import run_period as run_bos
+        return run_bos(body,spec,candidate,period,cancelled=cancelled)
     if body["provenance"]["price_basis"] != "bid":
         raise ValueError("Phase 5 requires bid M1 prices; unknown, mid and ask cannot be silently converted")
     all_frames = restore_frames(body)

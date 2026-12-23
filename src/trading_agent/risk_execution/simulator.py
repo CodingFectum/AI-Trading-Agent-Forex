@@ -90,7 +90,7 @@ class Simulator:
                     bid = self.portfolio.marks[p.symbol][1]
                     entry = self.entry_quote(p.symbol,p.side,bid)
                 elif p.order_type == OrderType.STOP:
-                    entry = round_price(p.entry+p.side.sign*self.execution.slippage,spec.tick_size,p.side == Side.BUY)
+                    entry = round_price(p.entry+p.side.sign*self.execution.for_tick(spec.tick_size),spec.tick_size,p.side == Side.BUY)
                 decision = self.risk.evaluate(p,self.clock,entry=entry)
             self.portfolio.event(self.clock,"RISK_"+decision.verdict.value,p,oid,
                                  reasons=decision.reasons)
@@ -140,13 +140,13 @@ class Simulator:
 
     def entry_quote(self, symbol, side, bid):
         s = self.specs[symbol]
-        price = bid+(s.spread if side == Side.BUY else 0)+side.sign*self.execution.slippage
+        price = bid+(s.spread if side == Side.BUY else 0)+side.sign*self.execution.for_tick(s.tick_size)
         return round_price(price,s.tick_size,side == Side.BUY)
 
     def exit_price(self, t, bid):
         p,s = t.proposal,self.specs[t.proposal.symbol]
         quote = bid+(s.spread if p.side == Side.SELL else 0)
-        return round_price(quote-p.side.sign*self.execution.slippage,s.tick_size,p.side == Side.SELL)
+        return round_price(quote-p.side.sign*self.execution.for_tick(s.tick_size),s.tick_size,p.side == Side.SELL)
 
     def close_volume(self, t, volume, price, at, reason):
         if volume <= 0 or volume > t.open_volume+1e-9: raise ValueError("Invalid close volume")
@@ -224,7 +224,7 @@ class Simulator:
                 if intrabar: return None
             else:
                 base = p.entry if intrabar else op
-                price = base+p.side.sign*self.execution.slippage
+                price = base+p.side.sign*self.execution.for_tick(s.tick_size)
                 return round_price(price,s.tick_size,buy)
         if p.order_type in (OrderType.LIMIT,OrderType.STOP_LIMIT):
             limit = p.limit_price if p.order_type == OrderType.STOP_LIMIT else p.entry
@@ -244,7 +244,7 @@ class Simulator:
         target_hit = t.next_target < len(p.targets) and (hi >= p.targets[t.next_target] if buy else lo <= p.targets[t.next_target])
         if stop_hit:
             if target_hit: self.portfolio.event(at,"INTRABAR_AMBIGUITY",p,t.order_id,t.id,policy="stop_first")
-            price = round_price(t.stop-p.side.sign*self.execution.slippage,s.tick_size,not buy)
+            price = round_price(t.stop-p.side.sign*self.execution.for_tick(s.tick_size),s.tick_size,not buy)
             self.close_volume(t,t.open_volume,price,at,"STOP")
             return
         if not allow_targets: return

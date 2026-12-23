@@ -145,6 +145,11 @@ def main():
                 nav.get_by_role("link",name="System Health").click()
                 page.get_by_text("Historical database",exact=True).wait_for()
                 nav.get_by_role("link",name="Research Lab").click()
+                page.get_by_role("heading",name="Strategy simulator").wait_for()
+                page.get_by_text("Register imported candles",exact=True).click()
+                page.get_by_label("Data source").fill("Synthetic browser fixture")
+                assert page.get_by_role("button",name="Run historical simulation").is_disabled()
+                nav.get_by_role("link",name="Advanced Research").click()
                 page.get_by_text("Experiment workspace",exact=True).wait_for()
                 page.get_by_role("button",name="New experiment").click()
                 draft={**spec,"name":"Synthetic browser created"}
