@@ -24,6 +24,12 @@ def call(fn,*args):
 def catalog(): return call(s.catalog)
 
 
+@router.get("/broker-profile")
+def broker_profile():
+    from .broker_profile import broker_profile
+    return call(broker_profile)
+
+
 @router.get("/candles")
 def candles(symbol:str, timeframe:str="15m", as_of:int=Query(0,ge=0),
             limit:int=Query(150,ge=1,le=300), before:int|None=Query(None,ge=0), experiment:str|None=None):

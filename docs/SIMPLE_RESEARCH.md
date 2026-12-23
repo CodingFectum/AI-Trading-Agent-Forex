@@ -2,6 +2,33 @@
 
 Open **Research Lab** in the local terminal. The full experiment editor remains available under **Advanced Research**.
 
+## Reuse a local broker profile
+
+From the project root on Windows with MT5 open on the intended account:
+
+~~~powershell
+.\.venv312\Scripts\python.exe scripts/export_broker_profile.py EURUSD GBPUSD USDJPY
+~~~
+
+The exporter reads MT5 specifications and a current spread snapshot. It sends no orders.
+Open `broker-profile.json` and complete the commission and swap assumptions and the shared
+session schedule. Commission is USD per lot per side. Swaps are signed USD per lot per UTC
+rollover in this simulator. MT5 raw swap values can use different units; check `swap_mode`
+and broker terms before converting. Raw observations are under `mt5_observed`.
+Check the broker's historical session schedule, holidays, variable spreads and costs.
+Use Advanced Research for differing schedules or session overrides.
+
+Add this line to the project root `.env` and restart the server.
+
+~~~dotenv
+BROKER_PROFILE_PATH=broker-profile.json
+~~~
+
+The Research Lab loads the profile automatically. Review and confirm the assumptions
+before each run. The profile is local and ignored by Git. Never put passwords or tokens
+in it. To create a profile manually, copy `examples/broker-profile.example.json`.
+The exporter currently supports six-letter FX symbols and USD accounts.
+
 1. Import M1 bid candles using the existing replay importer. Register a dataset containing all desired pairs in the Market data section. The selected dates must lie inside the common coverage.
 2. Select pairs and dates. A year of common history is recommended; shorter exploratory runs are clearly flagged.
 3. Enter verified broker contract, volume, spread, commission and swap specifications for every pair. The simple form uses one shared weekday schedule, timezone and holiday list. Use Advanced Research for more complex schedules. The form accepts six-letter FX symbols and USD account currency.

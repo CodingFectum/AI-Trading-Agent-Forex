@@ -1,0 +1,22 @@
+{
+  "instruments": {
+    "EURUSD": {
+      "tick_size": null,
+      "contract_size": null,
+      "min_volume": null,
+      "max_volume": null,
+      "volume_step": null,
+      "leverage": null,
+      "spread": null,
+      "commission_per_lot": null,
+      "long_swap_per_lot": null,
+      "short_swap_per_lot": null
+    }
+  },
+  "session": {
+    "timezone": "",
+    "open": "",
+    "close": "",
+    "closed_dates": ""
+  }
+}

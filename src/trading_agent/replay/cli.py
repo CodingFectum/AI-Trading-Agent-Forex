@@ -8,6 +8,8 @@ from .data import audit_frame, import_frame, import_history, load_frame, read_cs
 
 
 def main():
+    from trading_agent.config import load_dotenv
+    load_dotenv(Path(".env"))
     parser = argparse.ArgumentParser(description="Historical replay tools")
     sub = parser.add_subparsers(dest="command", required=True)
     imp = sub.add_parser("import", help="Import a headerless M1 CSV")

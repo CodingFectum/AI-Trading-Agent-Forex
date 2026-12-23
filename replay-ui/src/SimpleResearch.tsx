@@ -5,6 +5,8 @@ import type {Json} from './types';
 
 type Dataset={id:string;quality:Record<string,{start:number;end_exclusive:number;rows:number}>;provenance:{source:string;price_basis:string}};
 type Job={id:string;name:string;status:string;progress:number;error?:string;preset?:string};
+type BrokerProfile={available:boolean;detail?:string;instruments?:Record<string,Record<string,number>>;
+ session?:{timezone:string;open:string;close:string;closed_dates:string}};
 const PRESET='bos_h4_m15_m5_v1';
 const day=86400000;
 const iso=(n:number)=>new Date(n).toISOString().slice(0,10);
@@ -20,6 +22,7 @@ const blank=()=>Object.fromEntries(fields.map(([k])=>[k,''])) as Record<string,s
 export function SimpleResearch(){
  const datasets=useResource<Dataset[]>('/api/research/datasets');
  const catalog=useResource<{symbol:string;start:number;end:number}[]>('/api/terminal/catalog');
+ const profile=useResource<BrokerProfile>('/api/terminal/broker-profile');
  const [revision,refresh]=useState(0);
  const jobs=useResource<Job[]>('/api/terminal/experiments',revision);
  const [dataset,setDataset]=useState(''),[symbols,setSymbols]=useState<string[]>([]);
@@ -30,6 +33,15 @@ export function SimpleResearch(){
  const [name,setName]=useState('BOS · H4 / M15 / M5');
  const [source,setSource]=useState(''),[registerSymbols,setRegisterSymbols]=useState<string[]>([]),[bid,setBid]=useState(false);
  const [message,setMessage]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[detail,setDetail]=useState<unknown>(null);
+ useEffect(()=>{
+  const p=profile.data;if(!p?.available)return;
+  const values:Record<string,Record<string,string>>={};
+  for(const [symbol,fields] of Object.entries(p.instruments||{}))
+   values[symbol]=Object.fromEntries(Object.entries(fields).map(([key,value])=>[key,String(value)]));
+  setSpecs(values);
+  if(p.session){setZone(p.session.timezone);setOpen(p.session.open);setClose(p.session.close);setHolidays(p.session.closed_dates)}
+  setVerified(false);
+ },[profile.data]);
  const ds=datasets.data?.find(d=>d.id===dataset);
  const selectedJob=jobs.data?.find(j=>j.id===selected);
  const view=useResource<Json>(selected&&selectedJob?.status==='COMPLETED'?'/api/terminal/experiments/'+selected:null,revision);
@@ -139,6 +151,8 @@ export function SimpleResearch(){
    </Panel>
   </div>
   <Panel title="03 · Broker assumptions">
+   {profile.data?.available&&<Notice>Local broker profile loaded. Review the values and confirm them before running.</Notice>}
+   {profile.error&&<Notice error>{profile.error}</Notice>}
    <p className="muted">Enter current specifications for each pair. Historical costs may differ. All pairs must share the schedule below.</p>
    {!symbols.length&&<Notice>Select instruments first.</Notice>}
    {symbols.map(s=><details key={s}><summary>{s} · {fields.every(([k])=>specs[s]?.[k]?.trim())?'Entered':'Needs specifications'}</summary>
